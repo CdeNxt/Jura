@@ -43,6 +43,7 @@ This fork adds a coffee bar on top of the usual entities, for a dashboard of you
 - **Cup log.** Every cup made from the bar, with time, drink and beans.
 - **Beans.** A photo of the bag is read with an [AI Task](https://www.home-assistant.io/integrations/ai_task/). Choose which one under *Configure* of the device, otherwise the default one is used.
 - **Practice machine.** Choose it in the setup window to try everything without a coffee machine. Its cups are dropped when you add a real one.
+- **Demo mode.** With `jura:` in `configuration.yaml`, dashboards can switch the practice machine on and off by themselves (`jura/bar/demo`), without anything added under Devices.
 
 Dashboards talk to it over the websocket commands `jura/bar/*` in [api.py](custom_components/jura/api.py). No dashboard card is included.
 

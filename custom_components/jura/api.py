@@ -46,6 +46,7 @@ def async_setup(hass: HomeAssistant) -> None:
         ws_drinks,
         ws_scan,
         ws_bag,
+        ws_demo,
         ws_practice,
     ):
         websocket_api.async_register_command(hass, command)
@@ -183,6 +184,18 @@ def ws_bag(hass, connection, msg):
             bar.change_bag(msg["id_bag"], {k: msg[k] for k in ("roast", "n") if k in msg})
     except ValueError as e:
         return _fail(connection, msg, e)
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "jura/bar/demo", vol.Required("on"): bool}
+)
+@websocket_api.async_response
+async def ws_demo(hass, connection, msg):
+    hub = hass.data[DATA_HUB]
+    if msg["on"] and not hub.demo()["can"]:
+        return _fail(connection, msg, ValueError("A coffee machine is connected."))
+    await hub.set_demo(msg["on"])
     connection.send_result(msg["id"])
 
 

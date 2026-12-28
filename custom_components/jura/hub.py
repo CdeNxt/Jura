@@ -19,6 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 
 DATA_HUB = f"{DOMAIN}_hub"
 WATCH_SECONDS = 5  # how often to look at the machine while a screen shows the bar
+DEMO = "demo"  # stands where the id of a config entry does
 RESULT_SECONDS = 900  # how long a finished drink stays on the screens
 
 
@@ -33,6 +34,8 @@ class Hub:
         self.device: Device | None = None
         self.brewer: Brewer | None = None
         self.practice = None
+        self.make_demo: Callable | None = None
+        self._demo_lock = asyncio.Lock()
         self.scanner: str | None = None  # AI Task that reads the bags
         self.listeners: list[Callable] = []
         self.traces: deque = deque(maxlen=5)
@@ -66,6 +69,29 @@ class Hub:
         await self.brewer.async_shutdown()
         self.entry_id = self.device = self.brewer = self.practice = None
         self.changed()
+
+    async def set_demo(self, on: bool) -> None:
+        """A pretend machine without adding one in Home Assistant."""
+        async with self._demo_lock:
+            if on and not self.device:
+                device, practice = await self.make_demo()
+                if self.device:  # a machine was added meanwhile
+                    await device.client.async_stop()
+                    return
+                self.bar.set_demo(True)
+                self.attach(DEMO, device, practice)
+            elif not on:
+                if self.entry_id == DEMO:
+                    device = self.device
+                    await self.detach(DEMO)
+                    await device.client.async_stop()
+                    self.bar.begin(False)
+                self.bar.set_demo(False)
+
+    def demo(self) -> dict:
+        """on: the demo runs. can: it may be switched."""
+        on = self.entry_id == DEMO
+        return {"on": on, "can": on or not self.device}
 
     def _counted(self, device: Device) -> None:
         if device is self.device:
@@ -160,6 +186,7 @@ class Hub:
             brew = None
         return {
             "machine": self.machine(),
+            "demo": self.demo(),
             "brew": brew.as_dict() if brew else None,
             **self.bar.as_dict(),
         }

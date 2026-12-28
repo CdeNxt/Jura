@@ -13,6 +13,7 @@ MAX_DRINKS = 60
 
 def empty() -> dict:
     return {
+        "demo": False,  # pretend without a machine added in Home Assistant
         "practice": False,  # the cups are from the practice machine
         "since": None,  # when the first cup could be logged
         "drinks": {"rev": 0, "edits": {}, "own": []},
@@ -78,8 +79,13 @@ class Bar:
 
     # ---- cups ----
 
+    def set_demo(self, on: bool) -> None:
+        if self.data["demo"] != on:
+            self.data["demo"] = on
+            self.on_change()
+
     def begin(self, practice: bool) -> None:
-        """Cups from the practice machine are dropped when a real one comes."""
+        """Cups that were never poured are dropped when the pretending ends."""
         if self.data["practice"] and not practice:
             fresh = empty()
             for key in ("since", "cups", "counts", "owed", "pace"):
