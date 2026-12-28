@@ -71,6 +71,9 @@ class Client:
     def __init__(self, device: BLEDevice, callback: Callable = None, key: int = None):
         self.device = device
         self.callback = callback
+        # returns a fresh BLEDevice (best connectable path) before each connect
+        self.ble_device_callback: Callable[[], BLEDevice | None] | None = None
+        self.stopped = False
         self.client: BleakClient | None = None
         self.loop = asyncio.get_running_loop()
         self.key = key
@@ -84,6 +87,9 @@ class Client:
 
     def ping(self):
         """Keep (or open) the connection for ACTIVE_TIME seconds."""
+        if self.stopped:
+            return
+
         self.ping_time = time.time() + ACTIVE_TIME
 
         if not self.ping_task:
@@ -93,6 +99,29 @@ class Client:
         """Close the connection as soon as possible."""
         self.ping_time = 0
         self.wake.set()
+
+    async def async_stop(self):
+        """Disconnect and never connect again (the config entry is unloading)."""
+        self.stopped = True
+        self.ping_cancel()
+
+        if task := self.ping_task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            self.ping_task = None
+
+        self.connected.clear()
+        self._fail_pending()
+
+        if client := self.client:
+            self.client = None
+            try:
+                await client.disconnect()
+            except Exception as e:
+                _LOGGER.debug("disconnect error", exc_info=e)
 
     def send(self, data: bytes, uuid: str = UUIDs.START_PRODUCT):
         """Queue a fire-and-forget command.
@@ -133,6 +162,9 @@ class Client:
             return False
 
     async def _run(self, op: Operation, timeout: float):
+        if self.stopped:
+            raise ConnectionError("client stopped")
+
         op.future = self.loop.create_future()
         self.queue.append(op)
         self.ping()
@@ -200,6 +232,8 @@ class Client:
     async def _ping_loop(self):
         while time.time() < self.ping_time:
             try:
+                if self.ble_device_callback and (device := self.ble_device_callback()):
+                    self.device = device
                 self.client = await establish_connection(
                     BleakClient, self.device, self.device.address
                 )
@@ -209,6 +243,11 @@ class Client:
 
                 last_heartbeat = 0
                 while time.time() < self.ping_time:
+                    if not self.client.is_connected:
+                        # the machine closed the connection, open a new one
+                        _LOGGER.debug("connection lost")
+                        break
+
                     await self._process_queue()
 
                     if time.time() - last_heartbeat >= HEARTBEAT_INTERVAL:
