@@ -336,3 +336,46 @@ def test_pace():
         bar.learn_pace("water", 1.5)
     assert 1.45 < bar.data["pace"]["water"] <= 1.5
     assert time.time() > 0
+
+
+def test_bags_wait_for_a_yes():
+    bar = Bar()
+    first = bar.draft({"n": "A"})
+    assert bar.data["bags"] == [] and bar.find_bag(first["id"]) is first
+    bar.shelve(first["id"])
+    assert bar.bag["opened"] == bar.bag["added"]
+    with pytest.raises(ValueError):
+        bar.shelve(first["id"])
+    second = bar.add_bag({"n": "B"})
+    assert first["ended"] and "ended" not in second
+    bar.use_bag(first["id"])
+    assert "ended" not in first and second["ended"]
+    bar.remove_bag(first["id"])
+    assert bar.bag is None  # an older bag is not put back by itself
+    for n in range(9):
+        bar.draft({"n": str(n)})
+    assert len(bar.drafts) == 5
+
+
+def test_history_of_bags():
+    bar = Bar()
+    bag = bar.add_bag({"n": "Joe", "pic": "p", "roasted": "2026-12-01"})
+    bar.change_bag(bag["id"], {"stars": 4, "note": "Fine", "opened": 1_790_000_000})
+    bar.finish(bag["id"])
+    assert bar.bag is None and bag["ended"] and len(bar.data["bags"]) == 1
+    second = bar.again(bag["id"])
+    assert bar.bag is second and second["id"] != bag["id"] and second["pic"] == "p"
+    assert "stars" not in second and "note" not in second and second["roasted"] == ""
+    # a new scan of the open bag keeps its day, its rating and its cups
+    bar.change_bag(second["id"], {"stars": 5})
+    scan = bar.draft({"n": "Joe Medium", "box": None})
+    kept = bar.replace(scan["id"], second["id"])
+    assert kept is scan and bar.bag is scan  # reviews that come later still land here
+    second = kept
+    assert (kept["id"], kept["stars"], kept["n"], kept["pic"]) == (second["id"], 5, "Joe Medium", "p")
+    assert len(bar.data["bags"]) == 2 and "box" not in kept
+    bar.remove_bag(bag["id"])
+    assert bar.labels_used() == {"p"}
+    for call in (bar.finish, bar.again):
+        with pytest.raises(ValueError):
+            call("x")

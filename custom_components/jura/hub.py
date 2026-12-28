@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+import uuid
 from collections import deque
 from copy import deepcopy
 from typing import Callable
@@ -31,6 +32,8 @@ class Hub:
     def __init__(self, hass: HomeAssistant):
         self.hass = hass
         self.store: Store = Store(hass, 1, "jura.bar")
+        self.label_store: Store = Store(hass, 1, "jura.bar_labels")
+        self.labels: dict[str, str] = {}  # photos of the bags, cut out, as base64
         self.bar = Bar()
         self.entry_id: str | None = None
         self.device: Device | None = None
@@ -40,6 +43,7 @@ class Hub:
         self._demo_lock = asyncio.Lock()
         self._switch_lock = asyncio.Lock()
         self.scanner: str | None = None  # AI Task that reads the bags
+        self.checking: set[str] = set()  # bags that are being looked up
         self.listeners: list[Callable] = []
         self.traces: deque = deque(maxlen=5)
         self._watch: asyncio.Task | None = None
@@ -48,6 +52,19 @@ class Hub:
     async def async_load(self) -> None:
         self.bar = Bar(await self.store.async_load())
         self.bar.on_change = self._bar_changed
+        self.labels = await self.label_store.async_load() or {}
+
+    @callback
+    def keep_label(self, bag: dict, label: str | None) -> None:
+        """Store the picture of a bag, and drop those no bag uses any more."""
+        if label:
+            bag["pic"] = uuid.uuid4().hex[:8]
+            self.labels[bag["pic"]] = label
+            self._bar_changed()
+        used = self.bar.labels_used()
+        if label or len(used) < len(self.labels):
+            self.labels = {k: v for k, v in self.labels.items() if k in used}
+            self.label_store.async_delay_save(lambda: self.labels, 2)
 
     # ---- machine ----
 

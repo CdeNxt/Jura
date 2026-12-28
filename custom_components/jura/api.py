@@ -1,12 +1,16 @@
 """Websocket commands for the coffee bar on the dashboard."""
 
+import base64
+import binascii
+import time
+
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
 from .core.brew import MAX_STEPS, RecipeError, check_steps
 from .hub import DATA_HUB
-from .scan import ScanError, read_bag
+from .scan import ScanError, check_bag, read_bag
 
 NAME = vol.All(str, vol.Strip, vol.Length(min=1, max=40))
 STEP = vol.Schema(
@@ -34,6 +38,19 @@ SAVED = {
 }
 
 
+def _label(value) -> str:
+    """A small JPEG as base64."""
+    if not isinstance(value, str) or len(value) > 200_000:
+        raise vol.Invalid("too big")
+    try:
+        photo = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise vol.Invalid("no picture") from e
+    if not photo.startswith(b"\xff\xd8"):
+        raise vol.Invalid("no picture")
+    return value
+
+
 @callback
 def async_setup(hass: HomeAssistant) -> None:
     for command in (
@@ -45,6 +62,8 @@ def async_setup(hass: HomeAssistant) -> None:
         ws_rate,
         ws_drinks,
         ws_scan,
+        ws_check,
+        ws_label,
         ws_bag,
         ws_demo,
         ws_practice,
@@ -160,28 +179,84 @@ async def ws_scan(hass, connection, msg):
         bag = await read_bag(hass, msg["image"], hub.scanner)
     except ScanError as e:
         return _fail(connection, msg, e)
-    connection.send_result(msg["id"], {"bag": hub.bar.add_bag(bag)})
+    connection.send_result(msg["id"], {"bag": hub.bar.draft(bag)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "jura/bar/label",
+        vol.Required("pic"): vol.All(str, vol.Length(max=20)),
+    }
+)
+@callback
+def ws_label(hass, connection, msg):
+    labels = hass.data[DATA_HUB].labels
+    connection.send_result(msg["id"], {"label": labels.get(msg["pic"])})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "jura/bar/check",
+        vol.Required("id_bag"): vol.All(str, vol.Length(max=20)),
+    }
+)
+@websocket_api.async_response
+async def ws_check(hass, connection, msg):
+    """Look the coffee up once more: its details and what people say about it."""
+    hub = hass.data[DATA_HUB]
+    if not (bag := hub.bar.find_bag(msg["id_bag"])):
+        return _fail(connection, msg, ValueError("That bag is not here any more."))
+    if bag["id"] in hub.checking:
+        return _fail(connection, msg, ValueError("Already looking it up."))
+    hub.checking.add(bag["id"])
+    try:
+        hub.bar.checked(bag, await check_bag(hass, bag, hub.scanner))
+    except ScanError as e:
+        return _fail(connection, msg, e)
+    finally:
+        hub.checking.discard(bag["id"])
+    connection.send_result(msg["id"], {"bag": bag})
 
 
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "jura/bar/bag",
         vol.Required("id_bag"): vol.All(str, vol.Length(max=20)),
-        vol.Required("do"): vol.In(["use", "remove", "change"]),
+        vol.Required("do"): vol.In(
+            ["add", "replace", "use", "finish", "again", "remove", "change"]
+        ),
         vol.Optional("roast"): vol.All(int, vol.Range(min=0, max=4)),
         vol.Optional("n"): NAME,
+        vol.Optional("opened"): vol.All(int, vol.Range(min=1_500_000_000)),
+        vol.Optional("stars"): vol.All(int, vol.Range(min=0, max=5)),
+        vol.Optional("note"): vol.All(str, vol.Strip, vol.Length(max=120)),
+        vol.Optional("old"): vol.All(str, vol.Length(max=20)),
+        vol.Optional("label"): _label,
     }
 )
 @callback
 def ws_bag(hass, connection, msg):
-    bar = hass.data[DATA_HUB].bar
+    hub = hass.data[DATA_HUB]
+    bar = hub.bar
     try:
-        if msg["do"] == "use":
+        if msg.get("opened", 0) > time.time() + 86400:
+            raise ValueError("That day is still to come.")
+        if msg["do"] == "add":
+            hub.keep_label(bar.shelve(msg["id_bag"]), msg.get("label"))
+        elif msg["do"] == "replace":
+            hub.keep_label(bar.replace(msg["id_bag"], msg.get("old")), msg.get("label"))
+        elif msg["do"] == "finish":
+            bar.finish(msg["id_bag"])
+        elif msg["do"] == "again":
+            bar.again(msg["id_bag"])
+        elif msg["do"] == "use":
             bar.use_bag(msg["id_bag"])
         elif msg["do"] == "remove":
             bar.remove_bag(msg["id_bag"])
+            hub.keep_label({}, None)
         else:
-            bar.change_bag(msg["id_bag"], {k: msg[k] for k in ("roast", "n") if k in msg})
+            keys = ("roast", "n", "opened", "stars", "note")
+            bar.change_bag(msg["id_bag"], {k: msg[k] for k in keys if k in msg})
     except ValueError as e:
         return _fail(connection, msg, e)
     connection.send_result(msg["id"])

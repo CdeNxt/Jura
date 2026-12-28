@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.jura import scan
+from custom_components.jura.core.bar import Bar
 from custom_components.jura.scan import ScanError, clean, find_json, pick_ai
 
 BAG = {
@@ -119,3 +120,69 @@ def test_searches(monkeypatch):
     assert not scan.searches(hass, "ai_task.a")
     entities["ai_task.a"].config_entry_id = None
     assert not scan.searches(hass, "ai_task.a")
+
+
+FOUND = {
+    "origin": "South America",
+    "places": [{"name": "South America", "country": "Brazil", "lat": -15, "lon": -60}],
+    "notes": "Almond, caramel",
+    "roaster_text": "A grocery chain.",
+    "page_url": "https://www.example.com/joe",
+    "stars": 4.26,
+    "stars_count": 12,
+    "stars_url": "https://shop.example.com/joe",
+    "reviews": [
+        {"site": "A", "url": "https://a.example.com", "score": "2 of 8", "says": "Good"},
+        {"site": "B", "url": "javascript:x", "score": "", "says": ""},
+        "nonsense",
+    ],
+    "summary": "They like it.",
+}
+
+
+def test_clean_check():
+    found = scan.clean_check(FOUND)
+    assert found["places"][0]["wide"] and found["places"][0]["c"] == ""
+    assert found["reviews"]["stars"] == 4.3 and found["reviews"]["count"] == 12
+    assert [r["site"] for r in found["reviews"]["list"]] == ["A"]
+    # a rating without a page or a count is no rating, a summary without reviews no summary
+    for change in ({"stars_url": ""}, {"stars_count": 0}, {"stars": 80}, {"stars": "x"}):
+        assert scan.clean_check(FOUND | change)["reviews"]["stars"] == 0
+    assert scan.clean_check(FOUND | {"reviews": None})["reviews"]["text"] == ""
+    assert scan.clean_check({})["from"] == ""
+
+
+def test_only_wide_areas_are_wide():
+    def wide(name):
+        return "wide" in scan._places([{"name": name, "lat": 1, "lon": 1}])[0]
+
+    assert wide("Central and South America") and wide("East Africa")
+    assert not wide("Guji") and not wide("South Minas") and not wide("South Sudan")
+
+
+def test_second_look_keeps_the_label():
+    bar = Bar()
+    label = clean(BAG | {"notes": "Peach", "origin": "Guji", "guessed": ""})
+    bag = bar.shelve(bar.draft(label)["id"])
+    bar.checked(bag, scan.clean_check(FOUND))
+    assert (bag["from"], bag["notes"]) == ("Guji", "Peach")
+    guess = clean(BAG | {"notes": "Citrus", "origin": "", "places": [], "guessed": "notes"})
+    bag = bar.draft(guess)
+    bar.checked(bag, scan.clean_check(FOUND))
+    assert (bag["from"], bag["notes"], bag["guessed"]) == ("South America", "Almond, caramel", [])
+    assert bag["url"] == "https://www.example.com/joe" and bag["checked"]
+    assert len(bar.data["bags"]) == 1  # looking it up does not put it on the shelf
+
+
+def test_claude_takes_the_second_form():
+    fields = [*scan.CHECKED.values()]
+    fields += scan.CHECKED["reviews"]["selector"]["object"]["fields"].values()
+    assert all(field["required"] for field in fields)
+    assert "- reviews: " in scan._in_words(scan.CHECKED)
+
+
+def test_corners():
+    assert scan._corners("20,10 80,12 78,95 22,94") == [20, 10, 80, 12, 78, 95, 22, 94]
+    assert scan._corners("0.2,0.1 0.8,0.1 0.8,0.9 0.2,0.9")[0] == 20
+    for bad in ("", "1,2,3", "80,10 20,10 20,90 80,90", "1,1 5,1 5,5 1,5", "9,9 9,9 9,9 900,9"):
+        assert scan._corners(bad) is None

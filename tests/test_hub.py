@@ -73,3 +73,18 @@ def test_demo(monkeypatch):
         assert hub.device.model == "real" and stopped == ["demo"]
 
     asyncio.run(run())
+
+
+def test_labels_go_with_their_bags(monkeypatch):
+    monkeypatch.setattr("custom_components.jura.hub.Store", lambda *args: None)
+    hub = Hub(SimpleNamespace())
+    hub.store = hub.label_store = SimpleNamespace(async_delay_save=lambda *args: None)
+    bag = hub.bar.add_bag({"n": "Joe"})
+    hub.keep_label(bag, "abc")
+    more = hub.bar.again(bag["id"])
+    hub.bar.remove_bag(bag["id"])
+    hub.keep_label({}, None)
+    assert hub.labels == {more["pic"]: "abc"}
+    hub.bar.remove_bag(more["id"])
+    hub.keep_label({}, None)
+    assert hub.labels == {}
