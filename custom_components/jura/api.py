@@ -195,7 +195,7 @@ async def ws_demo(hass, connection, msg):
     hub = hass.data[DATA_HUB]
     if msg["on"] and not hub.demo()["can"]:
         return _fail(connection, msg, ValueError("A coffee machine is connected."))
-    await hub.set_demo(msg["on"])
+    await hub.switch_demo(msg["on"])
     connection.send_result(msg["id"])
 
 

@@ -7,6 +7,7 @@ from collections import deque
 from copy import deepcopy
 from typing import Callable
 
+from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
@@ -14,6 +15,7 @@ from .core import DOMAIN
 from .core.bar import Bar
 from .core.brew import Brew, Brewer, RecipeError, limits
 from .core.device import Device
+from .core.practice import ADDRESS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ class Hub:
         self.practice = None
         self.make_demo: Callable | None = None
         self._demo_lock = asyncio.Lock()
+        self._switch_lock = asyncio.Lock()
         self.scanner: str | None = None  # AI Task that reads the bags
         self.listeners: list[Callable] = []
         self.traces: deque = deque(maxlen=5)
@@ -70,6 +73,27 @@ class Hub:
         self.entry_id = self.device = self.brewer = self.practice = None
         self.changed()
 
+    async def switch_demo(self, on: bool) -> None:
+        """The switch on the screens. A practice machine that was added in Home
+        Assistant is the demo then, so the switch enables or disables that."""
+        entry = next(
+            (
+                e
+                for e in self.hass.config_entries.async_entries(DOMAIN)
+                if e.data["mac"] == ADDRESS
+            ),
+            None,
+        )
+        if not entry:
+            await self.set_demo(on)
+            return
+        async with self._switch_lock:
+            await self.hass.config_entries.async_set_disabled_by(
+                entry.entry_id, None if on else ConfigEntryDisabler.USER
+            )
+        if not self.device:
+            self.bar.begin(False)
+
     async def set_demo(self, on: bool) -> None:
         """A pretend machine without adding one in Home Assistant."""
         async with self._demo_lock:
@@ -90,7 +114,7 @@ class Hub:
 
     def demo(self) -> dict:
         """on: the demo runs. can: it may be switched."""
-        on = self.entry_id == DEMO
+        on = self.practice is not None
         return {"on": on, "can": on or not self.device}
 
     def _counted(self, device: Device) -> None:
