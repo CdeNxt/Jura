@@ -115,13 +115,13 @@ def ws_cups(hass, connection, msg):
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "jura/bar/rate",
-        vol.Required("drink"): vol.All(str, vol.Length(max=40)),
+        vol.Required("key"): vol.All(str, vol.Length(max=40)),
         vol.Required("verdict"): vol.In(["right", "sour", "bitter", "weak"]),
     }
 )
 @callback
 def ws_rate(hass, connection, msg):
-    hass.data[DATA_HUB].bar.rate(msg["drink"], msg["verdict"])
+    hass.data[DATA_HUB].bar.rate(msg["key"], msg["verdict"])
     connection.send_result(msg["id"])
 
 

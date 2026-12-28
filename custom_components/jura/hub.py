@@ -135,6 +135,7 @@ class Hub:
             "model": device.model,
             "practice": self.practice is not None,
             "can": limits(device.products),
+            "total": device.statistics["total_products"],
             "alerts": [
                 name
                 for name in device.active_alerts.values()

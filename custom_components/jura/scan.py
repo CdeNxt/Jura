@@ -6,6 +6,7 @@ import logging
 import uuid
 from pathlib import Path
 
+from homeassistant.const import ATTR_SUPPORTED_FEATURES, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
@@ -197,6 +198,23 @@ def clean(data: dict) -> dict:
     }
 
 
+def pick_ai(hass: HomeAssistant) -> str | None:
+    """The default AI Task if it takes pictures, else the first one that does."""
+    from homeassistant.components.ai_task import AITaskEntityFeature
+    from homeassistant.components.ai_task.const import DATA_PREFERENCES
+
+    need = AITaskEntityFeature.GENERATE_DATA | AITaskEntityFeature.SUPPORT_ATTACHMENTS
+    able = sorted(
+        state.entity_id
+        for state in hass.states.async_all("ai_task")
+        if state.state != STATE_UNAVAILABLE
+        and state.attributes.get(ATTR_SUPPORTED_FEATURES, 0) & need == need
+    )
+    preferences = hass.data.get(DATA_PREFERENCES)
+    default = preferences.gen_data_entity_id if preferences else None
+    return default if default in able else next(iter(able), None)
+
+
 async def read_bag(hass: HomeAssistant, image: str, entity_id: str | None) -> dict:
     """image: a JPEG as base64."""
     try:
@@ -208,6 +226,9 @@ async def read_bag(hass: HomeAssistant, image: str, entity_id: str | None) -> di
 
     if not hass.services.has_service("ai_task", "generate_data"):
         raise ScanError("No AI is set up in Home Assistant to read the label.")
+    entity_id = entity_id or pick_ai(hass)
+    if not entity_id:
+        raise ScanError("No AI in Home Assistant can look at pictures right now.")
     folder = hass.config.media_dirs.get("local")
     if not folder:
         raise ScanError("Home Assistant has no media folder to hand the picture over.")
@@ -222,6 +243,7 @@ async def read_bag(hass: HomeAssistant, image: str, entity_id: str | None) -> di
 
     data = {
         "task_name": "Coffee bag",
+        "entity_id": entity_id,
         "instructions": INSTRUCTIONS,
         "structure": STRUCTURE,
         "attachments": [
@@ -231,8 +253,6 @@ async def read_bag(hass: HomeAssistant, image: str, entity_id: str | None) -> di
             }
         ],
     }
-    if entity_id:
-        data["entity_id"] = entity_id
     try:
         await hass.async_add_executor_job(save)
         result = await hass.services.async_call(

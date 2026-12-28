@@ -1,14 +1,14 @@
 {
   "domain": "jura",
   "name": "JURA Coffee Machines",
-  "codeowners": [
-    "@AlexxIT"
-  ],
-  "config_flow": true,
   "after_dependencies": [
     "ai_task",
     "media_source"
   ],
+  "codeowners": [
+    "@AlexxIT"
+  ],
+  "config_flow": true,
   "dependencies": [
     "bluetooth_adapters",
     "websocket_api"

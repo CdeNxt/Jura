@@ -34,6 +34,20 @@ Or manually copy `jura` folder from [latest release](https://github.com/AlexxIT/
 
 If the machine is discovered but the device is not added, please check that you don't have protected the machine with a PIN code. PIN codes are not currently supported.
 
+## Coffee bar
+
+This fork adds a coffee bar on top of the usual entities, for a dashboard of your own:
+
+- **Recipes of several steps.** An americano is an espresso, then hot water. Each step is sent only after the machine has finished the one before. If the machine doesn't show that clearly, the bar asks before it goes on.
+- **Drinks shared by all screens.** Changed and own drinks are kept in Home Assistant.
+- **Cup log.** Every cup made from the bar, with time, drink and beans.
+- **Beans.** A photo of the bag is read with an [AI Task](https://www.home-assistant.io/integrations/ai_task/). Choose which one under *Configure* of the device, otherwise the default one is used.
+- **Practice machine.** Choose it in the setup window to try everything without a coffee machine. Its cups are dropped when you add a real one.
+
+Dashboards talk to it over the websocket commands `jura/bar/*` in [api.py](custom_components/jura/api.py). No dashboard card is included.
+
+The machine can only be switched on by hand, and the Bluetooth module has no power while it is off.
+
 ## Demo
 
 Video with Yandex voice assistant (Alice) and english subtitles:

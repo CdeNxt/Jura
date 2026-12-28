@@ -61,6 +61,7 @@ class Command:
     steps: list[int]
     seconds: float
     rest: float = 0  # pause after it, for a milk break
+    parts: list = field(default_factory=list)  # per step: seconds before, pouring
 
     @property
     def name(self) -> str:
@@ -138,9 +139,11 @@ def _fits(product: dict | None, attr: str, value: int) -> bool:
     return bool(limit) and int(limit["@Min"]) <= value <= int(limit["@Max"])
 
 
-def seconds(step: dict, pace: dict | None = None) -> float:
+def seconds(step: dict, pace: dict | None = None) -> tuple[float, float]:
+    """How long a step usually takes: before the first drop, and pouring."""
     first, each = PACE[step["k"]]
-    return (first + each * step["amt"]) * (pace or {}).get(step["k"], 1)
+    factor = (pace or {}).get(step["k"], 1)
+    return first * factor, each * step["amt"] * factor
 
 
 def plan(products: list[dict], steps: list[dict], pace: dict | None = None):
@@ -199,9 +202,13 @@ def plan(products: list[dict], steps: list[dict], pace: dict | None = None):
             # after coffee, a break belongs before whatever comes next
             elif foam is after:
                 rest = foam.get("brk", 0)
-            total = seconds(step, pace) + seconds(after, pace)
-            total += values.get("milk_break", 0)
-            commands.append(Command(product, values, [i, i + 1], total, rest))
+            one, two = seconds(step, pace), seconds(after, pace)
+            two = (two[0] + values.get("milk_break", 0), two[1])
+            commands.append(
+                Command(
+                    product, values, [i, i + 1], sum(one + two), rest, [one, two]
+                )
+            )
             i += 2
             continue
 
@@ -211,8 +218,9 @@ def plan(products: list[dict], steps: list[dict], pace: dict | None = None):
             values["coffee_strength"] = step["str"]
         if "tmp" in step:
             values["temperature"] = step["tmp"]
+        one = seconds(step, pace)
         commands.append(
-            Command(product, values, [i], seconds(step, pace), step.get("brk", 0))
+            Command(product, values, [i], sum(one), step.get("brk", 0), [one])
         )
         i += 1
 
@@ -296,8 +304,10 @@ class Brew:
             "phase": self.phase,
             "text": self.text,
             "steps": command.steps,
-            "seconds": round(command.seconds, 1),
-            "since": round(time.time() - self.step_begun, 1) if self.step_begun else 0,
+            "parts": [[round(t, 1) for t in part] for part in command.parts],
+            "since": round(time.time() - self.step_begun, 1)
+            if self.phase == "pouring"
+            else 0,
             "done": self.done,
             "more": self.at < len(self.commands) - 1 and not self.stop,
         }
@@ -403,7 +413,7 @@ class Brewer:
         except Exception as e:  # may have reached the machine anyway
             _LOGGER.info("no answer to the start command", exc_info=e)
             sent = False
-        brew.step_begun = time.time()
+        brew.step_begun = begun = time.time()
         self._phase("pouring")
 
         watch = Watch(before, command.seconds, time.monotonic())
@@ -421,9 +431,10 @@ class Brewer:
             if state == "done":
                 if len(command.steps) == 1:
                     step = brew.drink["s"][command.steps[0]]
-                    brew.paces.append((step["k"], watch.poured(now) / seconds(step)))
+                    brew.paces.append((step["k"], watch.poured(now) / sum(seconds(step))))
                 return True
             if state == "blocked":
+                brew.step_begun = begun + watch.blocked  # the pour stands still
                 self._phase("blocked", status["block"])
             elif state == "unsure":
                 if not sent and not watch.started:
