@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 from collections import deque
+from copy import deepcopy
 from typing import Callable
 
 from homeassistant.core import HomeAssistant, callback
@@ -168,7 +169,7 @@ class Hub:
         state = self.as_dict()
         if state == self._told:
             return
-        self._told = state
+        self._told = deepcopy(state)  # the state holds the bar's own lists
         for listener in list(self.listeners):
             listener(state)
 

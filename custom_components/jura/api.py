@@ -205,6 +205,7 @@ def ws_practice(hass, connection, msg):
         machine.tank = msg["tank"]
     if "signals" in msg:
         machine.signals = msg["signals"]
+        hub.device.seen_ready = False  # as if it had never told
     if "on" in msg:
         machine.switched(msg["on"])
     if "press" in msg:
