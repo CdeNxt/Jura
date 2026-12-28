@@ -45,8 +45,14 @@ async def async_setup_entry(
 
     async def refresh_statistics(*_):
         """Refresh statistics regularly."""
+        if device.hold() or not device.in_range():
+            return
         # read alerts even when reading statistics fails
         try:
+            # somebody makes a drink at the machine: don't get in its way
+            status = await device.read_status()
+            if not status or (device.seen_ready and not status["ready"]):
+                return
             await device.read_statistics()
         except Exception as ex:
             # we log as info as this is expected if the device is off

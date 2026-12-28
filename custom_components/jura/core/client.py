@@ -41,6 +41,8 @@ class UUIDs:
     STATS_DATA = "5A401534-ab2e-2548-c435-08c300000710"
     # Status
     MACHINE_STATUS = "5a401524-ab2e-2548-c435-08c300000710"
+    # What the machine is doing with the current product
+    PRODUCT_PROGRESS = "5a401527-ab2e-2548-c435-08c300000710"
 
 
 @dataclass
@@ -73,6 +75,8 @@ class Client:
         self.callback = callback
         # returns a fresh BLEDevice (best connectable path) before each connect
         self.ble_device_callback: Callable[[], BLEDevice | None] | None = None
+        # opens the connection in another way (practice machine)
+        self.connector: Callable | None = None
         self.stopped = False
         self.client: BleakClient | None = None
         self.loop = asyncio.get_running_loop()
@@ -152,11 +156,13 @@ class Client:
         """Queue a read and wait for its (optionally decrypted) value."""
         return await self._run(Operation(uuid=uuid, decrypt=decrypt), timeout)
 
-    async def wait_connected(self, timeout: float = CONNECT_TIMEOUT) -> bool:
+    async def wait_connected(self, timeout: float | None = None) -> bool:
         """Open the connection if needed and wait until it is ready."""
         self.ping()
         try:
-            await asyncio.wait_for(self.connected.wait(), timeout)
+            await asyncio.wait_for(
+                self.connected.wait(), timeout or CONNECT_TIMEOUT
+            )
             return True
         except asyncio.TimeoutError:
             return False
@@ -232,11 +238,16 @@ class Client:
     async def _ping_loop(self):
         while time.time() < self.ping_time:
             try:
-                if self.ble_device_callback and (device := self.ble_device_callback()):
-                    self.device = device
-                self.client = await establish_connection(
-                    BleakClient, self.device, self.device.address
-                )
+                if self.connector:
+                    self.client = await self.connector()
+                else:
+                    if self.ble_device_callback:
+                        if not (device := self.ble_device_callback()):
+                            break  # switched off or out of reach
+                        self.device = device
+                    self.client = await establish_connection(
+                        BleakClient, self.device, self.device.address
+                    )
                 self.connected.set()
                 if self.callback:
                     self.callback(True)

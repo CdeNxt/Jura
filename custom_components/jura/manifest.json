@@ -5,8 +5,13 @@
     "@AlexxIT"
   ],
   "config_flow": true,
+  "after_dependencies": [
+    "ai_task",
+    "media_source"
+  ],
   "dependencies": [
-    "bluetooth_adapters"
+    "bluetooth_adapters",
+    "websocket_api"
   ],
   "documentation": "https://github.com/AlexxIT/Jura",
   "integration_type": "device",
@@ -15,5 +20,5 @@
   "requirements": [
     "xmltodict"
   ],
-  "version": "1.2.2"
+  "version": "1.3.0"
 }

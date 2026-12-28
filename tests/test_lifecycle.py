@@ -9,6 +9,8 @@ from custom_components.jura.core.device import Device, get_machine
 
 
 class FakeBleakClient:
+    is_connected = True
+
     def __init__(self):
         self.disconnected = False
 

@@ -2,8 +2,26 @@
   "config": {
     "step": {
       "user": {
+        "title": "Coffee machine",
+        "description": "Turn the machine on first. If it is not in the list, it is too far away, or its Bluetooth PIN is on.",
         "data": {
-          "mac": "MAC"
+          "mac": "Machine"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This machine is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Reading bags of beans",
+        "data": {
+          "scanner": "AI Task that reads the label"
+        },
+        "data_description": {
+          "scanner": "Leave empty to use the one Home Assistant prefers. It has to accept pictures."
         }
       }
     }

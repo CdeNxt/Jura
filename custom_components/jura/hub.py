@@ -1,0 +1,185 @@
+"""Joins the machine, the drinks being made and what the bar remembers."""
+
+import asyncio
+import logging
+import time
+from collections import deque
+from typing import Callable
+
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.storage import Store
+
+from .core import DOMAIN
+from .core.bar import Bar
+from .core.brew import Brew, Brewer, RecipeError, limits
+from .core.device import Device
+
+_LOGGER = logging.getLogger(__name__)
+
+DATA_HUB = f"{DOMAIN}_hub"
+WATCH_SECONDS = 5  # how often to look at the machine while a screen shows the bar
+RESULT_SECONDS = 900  # how long a finished drink stays on the screens
+
+
+class Hub:
+    """One coffee bar for the whole house, whatever the number of screens."""
+
+    def __init__(self, hass: HomeAssistant):
+        self.hass = hass
+        self.store: Store = Store(hass, 1, "jura.bar")
+        self.bar = Bar()
+        self.entry_id: str | None = None
+        self.device: Device | None = None
+        self.brewer: Brewer | None = None
+        self.practice = None
+        self.scanner: str | None = None  # AI Task that reads the bags
+        self.listeners: list[Callable] = []
+        self.traces: deque = deque(maxlen=5)
+        self._watch: asyncio.Task | None = None
+        self._told: dict | None = None
+
+    async def async_load(self) -> None:
+        self.bar = Bar(await self.store.async_load())
+        self.bar.on_change = self._bar_changed
+
+    # ---- machine ----
+
+    def attach(self, entry_id: str, device: Device, practice=None) -> None:
+        """A real machine takes over from the pretend one."""
+        if self.device and practice and not self.practice:
+            return
+        if self.brewer and self.brewer.task:
+            self.brewer.task.cancel()
+        self.entry_id, self.device, self.practice = entry_id, device, practice
+        self.brewer = Brewer(device, self.changed, self._brew_ended)
+        device.hold = lambda: self.brewer.busy
+        device.register_update("connection", self.changed)
+        device.register_alert_update(self.changed)
+        device.register_statistics_update(lambda: self._counted(device))
+        self.bar.begin(practice is not None)
+        self.changed()
+
+    async def detach(self, entry_id: str) -> None:
+        if entry_id != self.entry_id:
+            return
+        await self.brewer.async_shutdown()
+        self.entry_id = self.device = self.brewer = self.practice = None
+        self.changed()
+
+    def _counted(self, device: Device) -> None:
+        if device is self.device:
+            self.bar.log_counts(device.statistics["product_counts"])
+
+    # ---- making drinks ----
+
+    def make(self, brew_id: str, drink: dict) -> Brew:
+        if not self.device:
+            raise RecipeError("No coffee machine is set up yet.")
+        if not self.device.connected:
+            raise RecipeError("The coffee machine is off or out of reach.")
+        return self.brewer.start(brew_id, drink, self.bar.data["pace"])
+
+    def _brew_ended(self, brew: Brew) -> None:
+        self.traces.append(
+            {
+                "at": brew.begun,
+                "steps": brew.drink["s"],
+                "products": [c.name for c in brew.commands],
+                "expected": [round(c.seconds, 1) for c in brew.commands],
+                "end": brew.phase,
+                "text": brew.text,
+                "status": brew.trace,
+            }
+        )
+        self.bar.log_brew(brew.id, brew.drink, brew.done, brew.products)
+        for kind, factor in brew.paces:
+            self.bar.learn_pace(kind, factor)
+        self.changed()
+
+    # ---- screens ----
+
+    @callback
+    def listen(self, listener: Callable) -> Callable:
+        self.listeners.append(listener)
+        if not self._watch:
+            self._watch = self.hass.async_create_background_task(
+                self._look(), "jura bar"
+            )
+
+        @callback
+        def stop():
+            if listener in self.listeners:
+                self.listeners.remove(listener)
+            if not self.listeners and self._watch:
+                self._watch.cancel()
+                self._watch = None
+
+        return stop
+
+    async def _look(self) -> None:
+        """Fresh status every few seconds, only while somebody is looking."""
+        while True:
+            device = self.device
+            if device and not self.brewer.busy and device.in_range():
+                try:
+                    await device.read_status()
+                    self.changed()
+                except Exception as e:
+                    _LOGGER.debug("status", exc_info=e)
+            await asyncio.sleep(WATCH_SECONDS)
+
+    def machine(self) -> dict:
+        if not (device := self.device):
+            return {"state": "none"}
+        info = {
+            "model": device.model,
+            "practice": self.practice is not None,
+            "can": limits(device.products),
+            "alerts": [
+                name
+                for name in device.active_alerts.values()
+                if name.endswith(" alert") and not name.startswith("Info")
+            ],
+        }
+        if not device.connected:
+            return {**info, "state": "off", "alerts": []}
+        status = device.status or {}
+        if text := status.get("block"):
+            return {**info, "state": "block", "text": text}
+        if text := status.get("wait"):
+            return {**info, "state": "wait", "text": text}
+        if status and device.seen_ready and not status["ready"]:
+            return {**info, "state": "wait", "text": "The coffee machine is busy"}
+        return {**info, "state": "ready"}
+
+    def as_dict(self) -> dict:
+        brew = self.brewer.brew if self.brewer else None
+        if brew and not brew.active and time.time() - brew.begun > RESULT_SECONDS:
+            brew = None
+        return {
+            "machine": self.machine(),
+            "brew": brew.as_dict() if brew else None,
+            **self.bar.as_dict(),
+        }
+
+    @callback
+    def changed(self) -> None:
+        state = self.as_dict()
+        if state == self._told:
+            return
+        self._told = state
+        for listener in list(self.listeners):
+            listener(state)
+
+    @callback
+    def _bar_changed(self) -> None:
+        self.store.async_delay_save(lambda: self.bar.data, 2)
+        self.changed()
+
+
+async def async_get_hub(hass: HomeAssistant) -> Hub:
+    if DATA_HUB not in hass.data:
+        hub = Hub(hass)
+        hass.data[DATA_HUB] = hub
+        await hub.async_load()
+    return hass.data[DATA_HUB]
