@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 from .core.bar import DATES
 from .core.brew import MAX_STEPS, RecipeError, check_steps
 from .hub import DATA_HUB
+from .label import draw
 from .scan import ScanError, check_bag, read_bag, typed
 
 NAME = vol.All(str, vol.Strip, vol.Length(min=1, max=40))
@@ -42,7 +43,7 @@ SAVED = {
 
 def _label(value) -> str:
     """A small JPEG as base64."""
-    if not isinstance(value, str) or len(value) > 200_000:
+    if not isinstance(value, str) or len(value) > 450_000:
         raise vol.Invalid("too big")
     try:
         photo = base64.b64decode(value, validate=True)
@@ -81,6 +82,7 @@ def async_setup(hass: HomeAssistant) -> None:
         ws_typed,
         ws_check,
         ws_label,
+        ws_draw,
         ws_bag,
         ws_demo,
         ws_practice,
@@ -220,6 +222,27 @@ def ws_typed(hass, connection, msg):
 
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "jura/bar/draw",
+        vol.Required("step"): vol.In(["marks", "recipe", "check"]),
+        vol.Required("images"): vol.All(
+            [vol.All(str, vol.Length(max=1_900_000))], vol.Length(min=1, max=2)
+        ),
+        vol.Optional("height"): vol.All(int, vol.Range(min=300, max=2000)),
+        vol.Optional("recipe"): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_draw(hass, connection, msg):
+    """One step of redrawing a label. The screen has the photo and does the rest."""
+    try:
+        found = await draw(hass, msg["step"], msg["images"], msg)
+    except ScanError as e:
+        return _fail(connection, msg, e)
+    connection.send_result(msg["id"], found)
+
+
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "jura/bar/label",
         vol.Required("pic"): vol.All(str, vol.Length(max=20)),
     }
@@ -262,6 +285,7 @@ async def ws_check(hass, connection, msg):
             [
                 "add",
                 "replace",
+                "plain",
                 "use",
                 "pantry",
                 "finish",
@@ -320,6 +344,9 @@ def ws_bag(hass, connection, msg):
             bar.taste(msg["id_bag"], msg.get("drink", ""), msg.get("stars", 0))
         elif msg["do"] == "use":
             bar.use_bag(msg["id_bag"])
+        elif msg["do"] == "plain":
+            bar.plain_label(msg["id_bag"])
+            hub.keep_label({}, None)
         elif msg["do"] == "remove":
             bar.remove_bag(msg["id_bag"])
             hub.keep_label({}, None)

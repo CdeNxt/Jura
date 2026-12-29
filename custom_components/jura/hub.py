@@ -17,6 +17,7 @@ from .core.bar import Bar
 from .core.brew import Brew, Brewer, RecipeError, limits
 from .core.device import Device
 from .core.practice import ADDRESS
+from .label import find_artist
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ class Hub:
         self.hass = hass
         self.store: Store = Store(hass, 1, "jura.bar")
         self.label_store: Store = Store(hass, 1, "jura.bar_labels")
-        self.labels: dict[str, str] = {}  # photos of the bags, cut out, as base64
+        self.labels: dict[str, str] = {}  # labels of the bags as base64
         self.bar = Bar()
         self.entry_id: str | None = None
         self.device: Device | None = None
@@ -58,8 +59,9 @@ class Hub:
     def keep_label(self, bag: dict, label: str | None) -> None:
         """Store the picture of a bag, and drop those no bag uses any more."""
         if label:
-            bag["pic"] = uuid.uuid4().hex[:8]
-            self.labels[bag["pic"]] = label
+            pic = uuid.uuid4().hex[:8]
+            self.labels[pic] = label
+            self.bar.set_label(bag, pic)
             self._bar_changed()
         used = self.bar.labels_used()
         if label or len(used) < len(self.labels):
@@ -228,6 +230,7 @@ class Hub:
         return {
             "machine": self.machine(),
             "demo": self.demo(),
+            "artist": find_artist(self.hass) is not None,
             "brew": brew.as_dict() if brew else None,
             **self.bar.as_dict(),
         }

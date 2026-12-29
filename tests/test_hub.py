@@ -1,8 +1,15 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from custom_components.jura.core.bar import Bar
 from custom_components.jura.hub import Hub
+
+
+@pytest.fixture(autouse=True)
+def no_artist(monkeypatch):
+    monkeypatch.setattr("custom_components.jura.hub.find_artist", lambda hass: None)
 
 
 def test_screens_hear_of_changes_inside_a_bag(monkeypatch):

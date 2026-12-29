@@ -123,11 +123,13 @@ class Bar:
         return bag
 
     def _keep_recipes(self, bag: dict) -> None:
-        """What was liked with the last bag of this coffee comes back with the next."""
+        """What was liked with the last bag of this coffee comes back with the next, and its label."""
         for old in reversed(self._same(bag)):
             for key in ("recipes", "tastes"):
                 if old is not bag and old.get(key) and key not in bag:
                     bag[key] = deepcopy(old[key])
+            if old is not bag and old.get("printed") and not bag.get("printed"):
+                bag["pic"], bag["printed"] = old["pic"], True
 
     def save_recipe(self, bag_id: str, recipe: dict) -> None:
         """A drink as it is liked with this coffee."""
@@ -164,7 +166,7 @@ class Bar:
         new = self.drafts.pop(draft_id)
         new.pop("box", None)
         read = {k: new[k] for k in ("roasted", "best") if new.get(k)}
-        new.update({k: bag[k] for k in (*OWN, "pic", "recipes", "tastes") if k in bag})
+        new.update({k: bag[k] for k in (*OWN, "pic", "printed", "recipes", "tastes") if k in bag})
         new.update(read)  # a date on the label is newer than what was kept
         self.data["bags"] = [new if b is bag else b for b in self.data["bags"]]
         self.on_change()
@@ -197,6 +199,20 @@ class Bar:
         self.data["bags"].sort(key=lambda b: b.get("added", 0))
         self.on_change()
         return new
+
+    def set_label(self, bag: dict, pic: str) -> None:
+        """A redrawn label. Other bags of this coffee without one get it too."""
+        for b in self._same(bag):
+            if b is bag or not b.get("printed"):
+                b["pic"], b["printed"] = pic, True
+        bag["pic"], bag["printed"] = pic, True  # also a bag not on the shelf yet
+
+    def plain_label(self, bag_id: str) -> None:
+        """The drawn label didn't turn out well."""
+        for b in self._same(self._bag(bag_id)):
+            b.pop("pic", None)
+            b.pop("printed", None)
+        self.on_change()
 
     def labels_used(self) -> set[str]:
         return {b["pic"] for b in self.data["bags"] if b.get("pic")}
