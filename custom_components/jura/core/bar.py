@@ -13,10 +13,21 @@ from typing import Callable
 KEEP_CUPS = 20000
 DAY = 86400
 MAX_DRINKS = 60
-MAX_RECIPES = 12
+MAX_RECIPES = 80
 # Of one bag, not of the coffee
 DATES = ("bought", "opened", "ended", "roasted", "best")
 OWN = ("id", "added", "stars", "note", *DATES)
+# Of the coffee: a correction is meant for every bag of it. The value is what was guessed.
+COFFEE = {
+    "n": "name",
+    "by": "roaster",
+    "roast": "roast",
+    "form": "form",
+    "decaf": "decaf",
+    "flavored": "flavored",
+    "from": "origin",
+    "notes": "notes",
+}
 GONE = "That bag is not here any more."
 # Words that say nothing about which coffee it is
 PLAIN = set(
@@ -186,19 +197,12 @@ class Bar:
             self.data["bag"] = None
         self.on_change()
 
-    def again(self, bag_id: str, pantry: bool = False, bought: int | None = None) -> dict:
-        """Another bag of the same coffee. With `bought` it is one from the past."""
+    def again(self, bag_id: str, pantry: bool = False) -> dict:
+        """Another bag of the same coffee."""
         bag = self._bag(bag_id)
         new = deepcopy({k: v for k, v in bag.items() if k not in OWN})
         new |= {"roasted": "", "best": ""}
-        if bought is None:
-            return self.add_bag(new, pantry)
-        new |= {"id": uuid.uuid4().hex[:8], "added": bought, "bought": bought}
-        new["ended"] = bought
-        self.data["bags"].append(new)
-        self.data["bags"].sort(key=lambda b: b.get("added", 0))
-        self.on_change()
-        return new
+        return self.add_bag(new, pantry)
 
     def set_label(self, bag: dict, pic: str) -> None:
         """A redrawn label. Other bags of this coffee without one get it too."""
@@ -271,7 +275,15 @@ class Bar:
         for key in DATES:
             if key not in new:
                 bag.pop(key, None)
+        about = {k: changes[k] for k in COFFEE if k in changes}
+        if about.get("from", bag.get("from")) != bag.get("from"):
+            about["places"] = []  # the map only knows what was looked up
+        same = self._same(bag)  # by the name as it was
         bag.update(new)
+        for b in same if about else []:
+            b.update(deepcopy(about))
+            known = {COFFEE[k] for k in about if k in COFFEE}
+            b["guessed"] = [g for g in b.get("guessed", []) if g not in known]
         self.on_change()
 
     def use_bag(self, bag_id: str) -> None:

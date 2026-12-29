@@ -9,7 +9,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
-from .core.bar import DATES
+from .core.bar import COFFEE, DATES
 from .core.brew import MAX_STEPS, RecipeError, check_steps
 from .hub import DATA_HUB
 from .label import draw
@@ -300,6 +300,11 @@ async def ws_check(hass, connection, msg):
         vol.Optional("roast"): vol.All(int, vol.Range(min=0, max=4)),
         vol.Optional("n"): NAME,
         vol.Optional("by"): vol.All(str, vol.Strip, vol.Length(max=40)),
+        vol.Optional("form"): vol.In(["", "beans", "ground"]),
+        vol.Optional("decaf"): bool,
+        vol.Optional("flavored"): bool,
+        vol.Optional("from"): vol.All(str, vol.Strip, vol.Length(max=80)),
+        vol.Optional("notes"): vol.All(str, vol.Strip, vol.Length(max=120)),
         vol.Optional("bought"): MOMENT,
         vol.Optional("opened"): MOMENT,
         vol.Optional("ended"): MOMENT,
@@ -331,7 +336,7 @@ def ws_bag(hass, connection, msg):
         elif msg["do"] == "finish":
             bar.finish(msg["id_bag"])
         elif msg["do"] == "again":
-            bar.again(msg["id_bag"], pantry, msg.get("bought") or None)
+            bar.again(msg["id_bag"], pantry)
         elif msg["do"] == "pantry":
             bar.to_pantry(msg["id_bag"])
         elif msg["do"] == "recipe":
@@ -351,7 +356,7 @@ def ws_bag(hass, connection, msg):
             bar.remove_bag(msg["id_bag"])
             hub.keep_label({}, None)
         else:
-            keys = ("roast", "n", "by", "stars", "note", *DATES)
+            keys = ("stars", "note", *COFFEE, *DATES)
             bar.change_bag(msg["id_bag"], {k: msg[k] for k in keys if k in msg})
             if msg.get("label"):
                 hub.keep_label(bar.find_bag(msg["id_bag"]), msg["label"])

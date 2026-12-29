@@ -402,8 +402,17 @@ def test_pantry():
     bar.finish(joe["id"])
     bar.to_pantry(joe["id"])  # it was not empty after all
     assert "ended" not in joe
-    past = bar.again(joe["id"], bought=1_700_000_000)
-    assert bar.data["bags"][0] is past and past["ended"] and bar.bag is None
+
+
+def test_a_correction_counts_for_the_coffee():
+    bar = Bar()
+    old = bar.add_bag({"n": "Joe", "by": "TJ", "guessed": ["roast"], "places": [1]})
+    new = bar.again(old["id"], pantry=True)
+    bar.change_bag(new["id"], {"n": "Joe Dark", "roast": 3, "best": "2027-06-01"})
+    assert old["n"] == "Joe Dark" and old["roast"] == 3 and "roast" not in old["guessed"]
+    assert "best" not in old and old["places"] == [1]
+    bar.change_bag(old["id"], {"from": "Peru"})
+    assert new["from"] == "Peru" and new["places"] == old["places"] == []
 
 
 def test_dates_of_a_bag():
