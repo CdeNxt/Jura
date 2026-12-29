@@ -330,6 +330,15 @@ def test_two_screens_do_not_overwrite_each_other():
     assert bar.data["drinks"]["own"] == [{"id": "a"}]
 
 
+def test_shelf_order_is_kept():
+    bar = Bar({"drinks": {"rev": 3, "edits": {}, "own": []}})  # saved before there was one
+    assert bar.save_drinks(3, {}, [])
+    assert bar.data["drinks"]["order"] == []
+    assert bar.save_drinks(4, {}, [], ["b", "a"])
+    assert bar.save_drinks(5, {}, [{"id": "c"}])  # a screen that knows no order
+    assert bar.data["drinks"]["order"] == ["b", "a"]
+
+
 def test_pace():
     bar = Bar()
     for _ in range(20):

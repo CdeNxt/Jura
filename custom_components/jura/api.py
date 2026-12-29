@@ -151,6 +151,9 @@ def ws_rate(hass, connection, msg):
         vol.Required("rev"): int,
         vol.Required("edits"): vol.All({str: vol.Schema(SAVED)}, vol.Length(max=60)),
         vol.Required("own"): [vol.Schema(SAVED)],
+        vol.Optional("order"): vol.All(
+            [vol.All(str, vol.Length(max=40))], vol.Length(max=150), vol.Unique()
+        ),
     }
 )
 @callback
@@ -160,7 +163,9 @@ def ws_drinks(hass, connection, msg):
         if hub.device:
             for drink in [*msg["edits"].values(), *msg["own"]]:
                 check_steps(hub.device.products, drink["s"])
-        saved = hub.bar.save_drinks(msg["rev"], msg["edits"], msg["own"])
+        saved = hub.bar.save_drinks(
+            msg["rev"], msg["edits"], msg["own"], msg.get("order")
+        )
     except ValueError as e:
         return _fail(connection, msg, e)
     connection.send_result(msg["id"], {"saved": saved, **hub.bar.data["drinks"]})
@@ -257,6 +262,8 @@ def ws_bag(hass, connection, msg):
         else:
             keys = ("roast", "n", "opened", "stars", "note")
             bar.change_bag(msg["id_bag"], {k: msg[k] for k in keys if k in msg})
+            if msg.get("label"):
+                hub.keep_label(bar.find_bag(msg["id_bag"]), msg["label"])
     except ValueError as e:
         return _fail(connection, msg, e)
     connection.send_result(msg["id"])

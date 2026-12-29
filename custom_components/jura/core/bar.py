@@ -18,7 +18,7 @@ def empty() -> dict:
         "demo": False,  # pretend without a machine added in Home Assistant
         "practice": False,  # the cups are from the practice machine
         "since": None,  # when the first cup could be logged
-        "drinks": {"rev": 0, "edits": {}, "own": []},
+        "drinks": {"rev": 0, "edits": {}, "own": [], "order": []},
         "bags": [],
         "bag": None,
         "cups": [],
@@ -36,14 +36,25 @@ class Bar:
 
     # ---- drinks ----
 
-    def save_drinks(self, rev: int, edits: dict, own: list) -> bool:
-        """False: another screen saved in the meantime, nothing is changed."""
+    def save_drinks(
+        self, rev: int, edits: dict, own: list, order: list | None = None
+    ) -> bool:
+        """False: another screen saved in the meantime, nothing is changed.
+
+        `order` holds the ids as they stand on the shelf. Without it the order stays.
+        """
         now = self.data["drinks"]
         if rev != now["rev"]:
             return False
         if len(own) > MAX_DRINKS:
             raise ValueError("Too many drinks.")
-        self.data["drinks"] = {"rev": rev + 1, "edits": edits, "own": own}
+        order = now.get("order", []) if order is None else order
+        self.data["drinks"] = {
+            "rev": rev + 1,
+            "edits": edits,
+            "own": own,
+            "order": order,
+        }
         self.on_change()
         return True
 

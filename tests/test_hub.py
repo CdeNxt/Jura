@@ -83,6 +83,10 @@ def test_labels_go_with_their_bags(monkeypatch):
     hub.keep_label(bag, "abc")
     more = hub.bar.again(bag["id"])
     hub.bar.remove_bag(bag["id"])
+    old = more["pic"]
+    hub.keep_label(more, "new")
+    assert more["pic"] != old and hub.labels[more["pic"]] == "new"
+    more["pic"], hub.labels = old, {old: "abc"}
     hub.keep_label({}, None)
     assert hub.labels == {more["pic"]: "abc"}
     hub.bar.remove_bag(more["id"])
