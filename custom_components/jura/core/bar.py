@@ -3,14 +3,33 @@
 Kept in Home Assistant's storage, so all screens show the same bar.
 """
 
+import re
 import time
+import unicodedata
 import uuid
 from copy import deepcopy
 from typing import Callable
 
 KEEP_CUPS = 20000
+DAY = 86400
 MAX_DRINKS = 60
-OWN = ("id", "added", "opened", "ended", "stars", "note")  # of one bag, not of the coffee
+MAX_RECIPES = 12
+# Of one bag, not of the coffee
+DATES = ("bought", "opened", "ended", "roasted", "best")
+OWN = ("id", "added", "stars", "note", *DATES)
+GONE = "That bag is not here any more."
+# Words that say nothing about which coffee it is
+PLAIN = set(
+    "coffee coffees whole bean beans ground roast roasted roasting roasters the co "
+    "company".split()
+)
+
+
+def coffee_key(bag: dict) -> str:
+    """The same for every bag of a coffee, also if a label was read a bit differently."""
+    text = unicodedata.normalize("NFD", f"{bag.get('by', '')} {bag.get('n', '')}".lower())
+    words = re.sub(r"[^a-z0-9 ]", "", text).split()
+    return " ".join(sorted(w for w in words if w not in PLAIN))
 
 
 def empty() -> dict:
@@ -64,8 +83,22 @@ class Bar:
     def bag(self) -> dict | None:
         return next((b for b in self.data["bags"] if b["id"] == self.data["bag"]), None)
 
-    def add_bag(self, bag: dict) -> dict:
-        return self.shelve(self.draft(bag)["id"])
+    # A bag is in the machine (data["bag"]), finished ("ended"), or in the pantry.
+    # One that was never in the machine has no "opened".
+
+    def _bag(self, bag_id: str) -> dict:
+        for bag in self.data["bags"]:
+            if bag["id"] == bag_id:
+                return bag
+        raise ValueError(GONE)
+
+    def _same(self, bag: dict) -> list[dict]:
+        """All bags of this coffee."""
+        key = coffee_key(bag)
+        return [b for b in self.data["bags"] if b is bag or coffee_key(b) == key]
+
+    def add_bag(self, bag: dict, pantry: bool = False) -> dict:
+        return self.shelve(self.draft(bag)["id"], pantry)
 
     def draft(self, bag: dict) -> dict:
         """A scanned bag that waits for a yes. Only the last few are kept."""
@@ -75,21 +108,52 @@ class Bar:
             del self.drafts[old]
         return bag
 
-    def shelve(self, bag_id: str) -> dict:
-        """Onto the shelf and into the machine. It counts as opened now."""
+    def shelve(self, bag_id: str, pantry: bool = False) -> dict:
+        """Into the machine, which opens it, or into the pantry as it is."""
         if (bag := self.drafts.pop(bag_id, None)) is None:
             raise ValueError("That scan is gone. Scan the bag again.")
-        bag["added"] = bag["opened"] = int(time.time())
+        bag["added"] = bag["bought"] = int(time.time())
         bag.pop("box", None)
-        self._put_away()
+        self._keep_recipes(bag)
         self.data["bags"].append(bag)
-        self.data["bag"] = bag["id"]
+        if not pantry:
+            bag["opened"] = bag["added"]
+            self.data["bag"] = bag["id"]
         self.on_change()
         return bag
 
-    def _put_away(self) -> None:
-        if self.bag:
-            self.bag["ended"] = int(time.time())
+    def _keep_recipes(self, bag: dict) -> None:
+        """What was liked with the last bag of this coffee comes back with the next."""
+        for old in reversed(self._same(bag)):
+            for key in ("recipes", "tastes"):
+                if old is not bag and old.get(key) and key not in bag:
+                    bag[key] = deepcopy(old[key])
+
+    def save_recipe(self, bag_id: str, recipe: dict) -> None:
+        """A drink as it is liked with this coffee."""
+        bag = self._bag(bag_id)
+        kept = [r for r in bag.get("recipes", []) if r["id"] != recipe["id"]]
+        if len(kept) >= MAX_RECIPES:
+            raise ValueError("That's all the recipes one coffee can keep.")
+        for b in self._same(bag):
+            b["recipes"] = deepcopy([*kept, recipe])
+        self.on_change()
+
+    def drop_recipe(self, bag_id: str, drink_id: str) -> None:
+        bag = self._bag(bag_id)
+        kept = [r for r in bag.get("recipes", []) if r["id"] != drink_id]
+        for b in self._same(bag):
+            b["recipes"] = deepcopy(kept)
+        self.on_change()
+
+    def taste(self, bag_id: str, drink_id: str, stars: int) -> None:
+        """How a drink tastes with this coffee. 0 takes the stars away."""
+        bag = self._bag(bag_id)
+        tastes = {**bag.get("tastes", {}), drink_id: stars}
+        tastes = {k: v for k, v in tastes.items() if v}
+        for b in self._same(bag):
+            b["tastes"] = dict(tastes)
+        self.on_change()
 
     def replace(self, draft_id: str, bag_id: str) -> dict:
         """A new scan of a bag that is on the shelf already."""
@@ -99,26 +163,40 @@ class Bar:
         # The scan itself goes on the shelf, it may still be getting its reviews.
         new = self.drafts.pop(draft_id)
         new.pop("box", None)
-        new.update({k: bag[k] for k in (*OWN, "pic") if k in bag})
+        read = {k: new[k] for k in ("roasted", "best") if new.get(k)}
+        new.update({k: bag[k] for k in (*OWN, "pic", "recipes", "tastes") if k in bag})
+        new.update(read)  # a date on the label is newer than what was kept
         self.data["bags"] = [new if b is bag else b for b in self.data["bags"]]
         self.on_change()
         return new
 
     def finish(self, bag_id: str) -> None:
         """The bag is empty. It stays in the history."""
-        if not (bag := next((b for b in self.data["bags"] if b["id"] == bag_id), None)):
-            raise ValueError("That bag is not here any more.")
-        bag["ended"] = int(time.time())
+        self._bag(bag_id)["ended"] = int(time.time())
         if self.data["bag"] == bag_id:
             self.data["bag"] = None
         self.on_change()
 
-    def again(self, bag_id: str) -> dict:
-        """Another bag of the same coffee."""
-        if not (bag := next((b for b in self.data["bags"] if b["id"] == bag_id), None)):
-            raise ValueError("That bag is not here any more.")
-        new = {k: v for k, v in bag.items() if k not in OWN}
-        return self.add_bag({**deepcopy(new), "roasted": ""})
+    def to_pantry(self, bag_id: str) -> None:
+        """Set aside, to be used later. An opened bag stays an opened one."""
+        self._bag(bag_id).pop("ended", None)
+        if self.data["bag"] == bag_id:
+            self.data["bag"] = None
+        self.on_change()
+
+    def again(self, bag_id: str, pantry: bool = False, bought: int | None = None) -> dict:
+        """Another bag of the same coffee. With `bought` it is one from the past."""
+        bag = self._bag(bag_id)
+        new = deepcopy({k: v for k, v in bag.items() if k not in OWN})
+        new |= {"roasted": "", "best": ""}
+        if bought is None:
+            return self.add_bag(new, pantry)
+        new |= {"id": uuid.uuid4().hex[:8], "added": bought, "bought": bought}
+        new["ended"] = bought
+        self.data["bags"].append(new)
+        self.data["bags"].sort(key=lambda b: b.get("added", 0))
+        self.on_change()
+        return new
 
     def labels_used(self) -> set[str]:
         return {b["pic"] for b in self.data["bags"] if b.get("pic")}
@@ -143,8 +221,17 @@ class Bar:
                 if key == "from":
                     bag["places"] = found["places"]
                 bag["guessed"] = [g for g in bag["guessed"] if g != guess]
-        for key in ("since", "text"):
-            bag["maker"][key] = bag["maker"][key] or found["maker"][key]
+        maker = bag["maker"]
+        for key in ("since", "city", "at"):
+            maker[key] = maker.get(key) or found["maker"].get(key) or maker.get(key, "")
+        # written with the page of this very coffee at hand, so better than the first
+        maker["text"] = found["maker"]["text"] or maker["text"]
+        bag["about"] = found.get("about") or bag.get("about", "")
+        if found["url"]:  # facts about a coffee that was only typed in
+            for key in ("roast", "flavored", "decaf"):
+                if key in bag["guessed"] and found.get(key) is not None:
+                    bag[key] = found[key]
+                    bag["guessed"] = [g for g in bag["guessed"] if g != key]
         if found["url"]:
             bag["url"], bag["found"] = found["url"], True
         bag["reviews"] = found["reviews"]
@@ -153,20 +240,30 @@ class Bar:
             self.on_change()
 
     def change_bag(self, bag_id: str, changes: dict) -> None:
-        for bag in self.data["bags"]:
-            if bag["id"] == bag_id:
-                bag.update({k: v for k, v in changes.items() if k not in ("id", "added")})
-                self.on_change()
-                return
-        raise ValueError("That bag is not here any more.")
+        """0 or an empty text takes a date away."""
+        bag = self._bag(bag_id)
+        new = {**bag, **{k: v for k, v in changes.items() if k not in ("id", "added")}}
+        for key in DATES:
+            if key in changes and not changes[key]:
+                new.pop(key, None)
+        if new.get("ended") and new["ended"] < new.get("opened", 0) - DAY:
+            raise ValueError("That is before the bag was opened.")
+        if "bought" in changes and new.get("bought", 0) > new.get("opened", 1e11) + DAY:
+            raise ValueError("That is after the bag was opened.")
+        if "opened" in changes and new.get("opened"):
+            new["bought"] = min(new.get("bought", new["opened"]), new["opened"])
+        for key in DATES:
+            if key not in new:
+                bag.pop(key, None)
+        bag.update(new)
+        self.on_change()
 
     def use_bag(self, bag_id: str) -> None:
-        if not any(b["id"] == bag_id for b in self.data["bags"]):
-            raise ValueError("That bag is not here any more.")
-        if bag_id != self.data["bag"]:
-            self._put_away()
+        """Into the machine. The bag that was in it goes to the pantry."""
+        bag = self._bag(bag_id)
         self.data["bag"] = bag_id
-        self.bag.pop("ended", None)
+        bag.pop("ended", None)
+        bag.setdefault("opened", int(time.time()))
         self.on_change()
 
     def remove_bag(self, bag_id: str) -> None:

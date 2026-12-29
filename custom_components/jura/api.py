@@ -3,14 +3,16 @@
 import base64
 import binascii
 import time
+from datetime import date
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
+from .core.bar import DATES
 from .core.brew import MAX_STEPS, RecipeError, check_steps
 from .hub import DATA_HUB
-from .scan import ScanError, check_bag, read_bag
+from .scan import ScanError, check_bag, read_bag, typed
 
 NAME = vol.All(str, vol.Strip, vol.Length(min=1, max=40))
 STEP = vol.Schema(
@@ -51,6 +53,20 @@ def _label(value) -> str:
     return value
 
 
+def _day(value) -> str:
+    """A date printed on a bag, or empty."""
+    if value == "":
+        return value
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (TypeError, ValueError) as e:
+        raise vol.Invalid("no date") from e
+
+
+# 0 takes the date away
+MOMENT = vol.All(int, vol.Any(0, vol.Range(min=1_000_000_000)))
+
+
 @callback
 def async_setup(hass: HomeAssistant) -> None:
     for command in (
@@ -62,6 +78,7 @@ def async_setup(hass: HomeAssistant) -> None:
         ws_rate,
         ws_drinks,
         ws_scan,
+        ws_typed,
         ws_check,
         ws_label,
         ws_bag,
@@ -189,6 +206,20 @@ async def ws_scan(hass, connection, msg):
 
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "jura/bar/typed",
+        vol.Required("n"): NAME,
+        vol.Optional("by", default=""): vol.All(str, vol.Strip, vol.Length(max=40)),
+    }
+)
+@callback
+def ws_typed(hass, connection, msg):
+    """A bag without a photo. Like a scan, it waits for a yes."""
+    bag = hass.data[DATA_HUB].bar.draft(typed(msg["n"], msg["by"]))
+    connection.send_result(msg["id"], {"bag": bag})
+
+
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "jura/bar/label",
         vol.Required("pic"): vol.All(str, vol.Length(max=20)),
     }
@@ -228,11 +259,33 @@ async def ws_check(hass, connection, msg):
         vol.Required("type"): "jura/bar/bag",
         vol.Required("id_bag"): vol.All(str, vol.Length(max=20)),
         vol.Required("do"): vol.In(
-            ["add", "replace", "use", "finish", "again", "remove", "change"]
+            [
+                "add",
+                "replace",
+                "use",
+                "pantry",
+                "finish",
+                "again",
+                "remove",
+                "change",
+                "recipe",
+                "forget",
+                "taste",
+            ]
         ),
         vol.Optional("roast"): vol.All(int, vol.Range(min=0, max=4)),
         vol.Optional("n"): NAME,
-        vol.Optional("opened"): vol.All(int, vol.Range(min=1_500_000_000)),
+        vol.Optional("by"): vol.All(str, vol.Strip, vol.Length(max=40)),
+        vol.Optional("bought"): MOMENT,
+        vol.Optional("opened"): MOMENT,
+        vol.Optional("ended"): MOMENT,
+        vol.Optional("roasted"): _day,
+        vol.Optional("best"): _day,
+        vol.Optional("pantry"): bool,
+        vol.Optional("recipe"): vol.Schema(
+            {**DRINK, vol.Optional("note"): vol.All(str, vol.Length(max=200))}
+        ),
+        vol.Optional("drink"): vol.All(str, vol.Length(max=40)),
         vol.Optional("stars"): vol.All(int, vol.Range(min=0, max=5)),
         vol.Optional("note"): vol.All(str, vol.Strip, vol.Length(max=120)),
         vol.Optional("old"): vol.All(str, vol.Length(max=20)),
@@ -244,23 +297,34 @@ def ws_bag(hass, connection, msg):
     hub = hass.data[DATA_HUB]
     bar = hub.bar
     try:
-        if msg.get("opened", 0) > time.time() + 86400:
+        if any(msg.get(k, 0) > time.time() + 86400 for k in ("bought", "opened", "ended")):
             raise ValueError("That day is still to come.")
+        pantry = msg.get("pantry", False)
         if msg["do"] == "add":
-            hub.keep_label(bar.shelve(msg["id_bag"]), msg.get("label"))
+            hub.keep_label(bar.shelve(msg["id_bag"], pantry), msg.get("label"))
         elif msg["do"] == "replace":
             hub.keep_label(bar.replace(msg["id_bag"], msg.get("old")), msg.get("label"))
         elif msg["do"] == "finish":
             bar.finish(msg["id_bag"])
         elif msg["do"] == "again":
-            bar.again(msg["id_bag"])
+            bar.again(msg["id_bag"], pantry, msg.get("bought") or None)
+        elif msg["do"] == "pantry":
+            bar.to_pantry(msg["id_bag"])
+        elif msg["do"] == "recipe":
+            if not (recipe := msg.get("recipe")):
+                raise ValueError("There is no recipe to keep.")
+            bar.save_recipe(msg["id_bag"], recipe)
+        elif msg["do"] == "forget":
+            bar.drop_recipe(msg["id_bag"], msg.get("drink", ""))
+        elif msg["do"] == "taste":
+            bar.taste(msg["id_bag"], msg.get("drink", ""), msg.get("stars", 0))
         elif msg["do"] == "use":
             bar.use_bag(msg["id_bag"])
         elif msg["do"] == "remove":
             bar.remove_bag(msg["id_bag"])
             hub.keep_label({}, None)
         else:
-            keys = ("roast", "n", "opened", "stars", "note")
+            keys = ("roast", "n", "by", "stars", "note", *DATES)
             bar.change_bag(msg["id_bag"], {k: msg[k] for k in keys if k in msg})
             if msg.get("label"):
                 hub.keep_label(bar.find_bag(msg["id_bag"]), msg["label"])

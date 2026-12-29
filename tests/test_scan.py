@@ -11,6 +11,8 @@ BAG = {
     "name": "Guji Natural",
     "roaster": "Example Roasters",
     "roast": "light",
+    "origin": "Guji",
+    "origin_words": "Grown in Guji, Ethiopia",
     "places": [{"name": "Guji", "country": "Ethiopia", "lat": 5.8, "lon": 39}],
     "found_online": True,
     "source_url": "https://www.example.com/guji",
@@ -124,6 +126,7 @@ def test_searches(monkeypatch):
 
 FOUND = {
     "origin": "South America",
+    "origin_words": "from South America",
     "places": [{"name": "South America", "country": "Brazil", "lat": -15, "lon": -60}],
     "notes": "Almond, caramel",
     "roaster_text": "A grocery chain.",
@@ -186,3 +189,61 @@ def test_corners():
     assert scan._corners("0.2,0.1 0.8,0.1 0.8,0.9 0.2,0.9")[0] == 20
     for bad in ("", "1,2,3", "80,10 20,10 20,90 80,90", "1,1 5,1 5,5 1,5", "9,9 9,9 9,9 900,9"):
         assert scan._corners(bad) is None
+
+
+def test_an_address_is_no_origin():
+    lion = BAG | {
+        "name": "Vanilla Macadamia",
+        "origin": "Hawaii",
+        "places": [{"name": "Hawaii", "country": "United States", "lat": 20, "lon": -156}],
+    }
+    for words in ("", "Hawaii Coffee Company, Honolulu, Hawaii 96817"):
+        bag = clean(lion | {"origin_words": words})
+        assert (bag["from"], bag["places"]) == ("", [])
+        found = scan.clean_check(lion | {"origin_words": words})
+        assert (found["from"], found["places"]) == ("", [])
+    assert clean(lion | {"origin_words": "100% Kona coffee"})["from"] == "Hawaii"
+
+
+@pytest.mark.parametrize(
+    ("name", "roast"),
+    [
+        ("Joe Medium Roast", 2),
+        ("Light Medium Roast", 1),
+        ("House Medium-Dark Roast", 3),
+        ("Dark Roast", 4),
+    ],
+)
+def test_roast_in_the_name_is_no_guess(name, roast):
+    bag = clean(BAG | {"name": name})
+    assert (bag["roast"], bag["guessed"]) == (roast, ["notes"])
+
+
+def test_sentences_about_the_page_go():
+    text = "Its product page describes it as festive. It tastes of cinnamon. Fun!"
+    assert clean(BAG | {"about": text})["about"] == "It tastes of cinnamon. Fun!"
+    assert len(scan._prose("Many words here. " * 80)) <= 600
+
+
+def test_dates_on_the_bag():
+    bag = clean(BAG | {"roasted_on": "2026-12-01", "best_by": "2027-13-01"})
+    assert (bag["roasted"], bag["best"]) == ("2026-12-01", "")
+
+
+def test_typed_bag_learns_its_facts():
+    bar = Bar()
+    bag = bar.draft(scan.typed("Feliz Navidad", "Santa Cruz Coffee"))
+    more = {
+        "roast": "dark",
+        "flavored": True,
+        "about": "A holiday blend.",
+        "roaster_city": "Santa Cruz",
+        "roaster_lat": 36.97,
+        "roaster_lon": -122.03,
+    }
+    bar.checked(bag, scan.clean_check(FOUND | more | {"page_url": ""}))
+    assert (bag["roast"], bag["flavored"]) == (2, False)  # no page, no facts
+    bar.checked(bag, scan.clean_check(FOUND | more))
+    assert (bag["roast"], bag["flavored"], bag["guessed"]) == (4, True, [])
+    assert bag["about"] == "A holiday blend." and bag["maker"]["at"]["lat"] == 36.97
+    assert scan.typed("Joe Dark Roast", "")["guessed"] == ["flavored", "decaf"]

@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import uuid
+from datetime import date
 from pathlib import Path
 
 from homeassistant.const import ATTR_SUPPORTED_FEATURES, STATE_UNAVAILABLE
@@ -37,17 +38,34 @@ this conversation. Then put its address in source_url. Never make up an address.
 that page, but your own judgement. Give an empty text rather than invent a fact \
 such as a date, a farm or a founding year.
 - roast: from the words on the bag, a roast scale on it, the page or visible beans.
-- form: ground if the bag or label says ground, beans if it says whole bean or beans \
-are visible, else unclear. If a shop sells both, only the bag counts.
-- flavored: true if flavors were added to the coffee, such as vanilla or cinnamon. \
-Tasting notes alone do not make it flavored.
+- form: ground if the bag says ground or names a grind, such as Auto Drip Grind; beans \
+if it says whole bean or beans are visible, else unclear. If a shop sells both, only \
+the bag counts.
+- flavored: true if flavors were added to the coffee, such as vanilla or cinnamon, or \
+if the bag says natural or artificial flavorings. Tasting notes alone do not make it \
+flavored.
+- origin_words: the exact words on the bag or that page that say where the beans were \
+grown. The roaster's address, its name, its brand or a slogan do not say that: coffee \
+from a company in Honolulu did not have to grow in Hawaii. "International blend" or \
+"imported" name no place either. Empty if nothing says it, and then origin and places \
+stay empty too.
 - places: one entry for every growing region, or for every country if no region \
 is named. If only a continent or a wide area is named, such as South America, that \
 is the one place, with an empty country. An empty list if the origin is not known; \
 never guess an origin. lat and lon are the middle of that place.
-- story: 2 or 3 plain sentences about coffee growing in that place.
-- roaster_text: 2 or 3 plain sentences about the roaster, only from what you \
-read on the label or found online. Otherwise empty.
+- about: 2 or 3 sentences about this coffee: what it is and tastes like, the region it \
+comes from and who roasts it. If no region is named, leave the region out.
+- story: 2 or 3 sentences about growing coffee in that place and what it does to the \
+taste. Never leave it empty for a place in the list.
+- roaster_text: 2 or 3 sentences about the roaster: where, since when, what they are \
+known for. Empty if you know nothing about them from the bag or the web.
+- How to write: like a friend who knows coffee and tells someone at the kitchen \
+counter. Warm and lively, short sentences, one detail worth remembering, plain words. \
+Every fact has to be one you read; where little is known, write less. Write about the \
+coffee, never about where you read it: no "product page", "website", "listing", \
+"label" or "according to". Not "Its product page describes the blend as a holiday \
+blend" but "Santa Cruz Coffee describes Feliz Navidad as a holiday blend with \
+chocolate and cinnamon notes, and it's available all year." No praise that nobody gave.
 - is_coffee is false if there is no bag or label of coffee in the photo."""
 
 ANSWER = """
@@ -99,11 +117,14 @@ STRUCTURE = {
     "flavored": _yes("Whether flavors were added to the coffee"),
     "decaf": _yes("Whether it is decaffeinated"),
     "oily": _yes("Whether visible beans look oily"),
+    "origin_words": _text("The words that say where the beans were grown, or empty"),
     "origin": _text("Where the beans grew, as people would say it, or empty"),
     "notes": _text("Two or three tasting notes as nouns, with commas between them"),
     "process": _text("How the beans were processed, such as washed, or empty"),
     "variety": _text("Variety of the beans, or empty"),
     "roasted_on": _text("Roast date on the bag as YYYY-MM-DD, or empty"),
+    "best_by": _text("Best by date on the bag as YYYY-MM-DD, or empty"),
+    "about": _text("About this coffee"),
     "places": _field(
         "The growing regions",
         {
@@ -142,7 +163,7 @@ REVIEW = {
     "says": ("What it says, in your own words, 12 words at most", {"text": {}}),
 }
 
-CHECK = """Look this coffee up on the web: {coffee}. It is {roast} roast{form}.
+CHECK = """Look this coffee up on the web: {coffee}. {known}
 
 Search first for the page about it on the roaster's own website, then for reviews \
 and ratings of it.
@@ -160,18 +181,42 @@ empty country. lat and lon are the middle of that place.
 5, with how many ratings it has. 0 if you did not read one. Never work one out.
 - reviews: up to 4 written reviews or rankings, each from another website, with the \
 address of the page. An empty list if you found none.
+- roast, flavored, decaf: what the roaster's page says about this coffee, else what a \
+shop says. unclear if nobody says how it is roasted.
+- about: 2 or 3 sentences about this coffee: what it is and tastes like, the region it \
+comes from and who roasts it. If no region is named, leave the region out.
+- roaster_text: 2 or 3 sentences about the roaster: where, since when, what they are \
+known for.
+- origin_words: the exact words that say where the beans were grown. The roaster's \
+address, name or brand do not say that, and "international blend" names no place. Empty \
+if nothing says it, and then origin and places stay empty too.
+- How to write: like a friend who knows coffee and tells someone at the kitchen \
+counter. Warm and lively, short sentences, one detail worth remembering, plain words. \
+Every fact has to be one you read; where little is known, write less. Write about the \
+coffee, never about where you read it: no "product page", "website", "listing", \
+"label" or "according to". Not "Its product page describes the blend as a holiday \
+blend" but "Santa Cruz Coffee describes Feliz Navidad as a holiday blend with \
+chocolate and cinnamon notes, and it's available all year." No praise that nobody gave.
 - summary: 1 or 2 plain sentences on what these reviews agree and disagree about, in \
 your own words. Empty without reviews.
 - Never make up an address, a score or a review."""
 
 CHECKED = {
+    "origin_words": STRUCTURE["origin_words"],
     "origin": _text("Where the beans grew, as the roaster says it, or empty"),
     "places": STRUCTURE["places"],
     "notes": _text("Two or three tasting notes as nouns, with commas between them"),
     "process": STRUCTURE["process"],
     "variety": STRUCTURE["variety"],
+    "roast": _choice("Roast level", [*ROASTS, "unclear"]),
+    "flavored": STRUCTURE["flavored"],
+    "decaf": STRUCTURE["decaf"],
+    "about": STRUCTURE["about"],
+    "roaster_city": STRUCTURE["roaster_city"],
+    "roaster_lat": STRUCTURE["roaster_lat"],
+    "roaster_lon": STRUCTURE["roaster_lon"],
     "roaster_since": STRUCTURE["roaster_since"],
-    "roaster_text": _text("2 or 3 plain sentences about the roaster, or empty"),
+    "roaster_text": STRUCTURE["roaster_text"],
     "page_url": _text("Address of the page about it on the roaster's site, or empty"),
     "stars": _number("Average of the customer ratings from 0 to 5, or 0"),
     "stars_count": _field(
@@ -247,6 +292,48 @@ WIDE = set(
 )
 
 
+def _prose(value, limit: int = 600) -> str:
+    """Sentences for people. One about the web page instead of the coffee goes."""
+    parts = re.split(r"(?<=[.!?])\s+", _str(value, 2000))
+    dull = re.compile(r"\b(product|web|shop) ?(page|site)|\b(website|listing)\b", re.I)
+    text = ""
+    for part in parts:
+        if dull.search(part):
+            continue
+        if len(text) + len(part) > limit:
+            break
+        text = f"{text} {part}".strip()
+    return text
+
+
+def _date(value) -> str:
+    value = _str(value, 10)
+    try:
+        return date.fromisoformat(value).isoformat() if len(value) == 10 else ""
+    except ValueError:
+        return ""
+
+
+def _origin(data: dict) -> tuple[str, list[dict]]:
+    """Where the beans grew, but only if there are words that say so."""
+    words = _str(data.get("origin_words"), 300)
+    # A ZIP code: that is somebody's address
+    if not words or re.search(r"\b\d{5}\b", words):
+        return "", []
+    return _str(data.get("origin")), _places(data.get("places"))
+
+
+def _named_roast(name: str) -> int | None:
+    """A roast that is part of the name, such as Joe Medium Roast."""
+    found = re.search(r"\b(light|medium|dark)(?:[ -](medium|dark))? roast\b", name.lower())
+    if not found:
+        return None
+    first, second = found.groups()
+    return ROASTS.index({("light", "medium"): "medium-light"}.get((first, second)) or (
+        "medium-dark" if second == "dark" else first
+    ))
+
+
 def _url(value) -> str:
     url = _str(value, 300)
     good = url.startswith("https://") and not any(c in url for c in "\"'<> ")
@@ -273,7 +360,7 @@ def _places(items) -> list[dict]:
                 "alt": _str(item.get("altitude"), 40),
                 "crop": _str(item.get("harvest"), 40),
                 "taste": _str(item.get("taste")),
-                "text": _str(item.get("story"), 600),
+                "text": _prose(item.get("story")),
             }
         )
     return places
@@ -314,15 +401,23 @@ def clean_check(data: dict) -> dict:
             says = _str(item.get("says"), 140)
             score = _str(item.get("score"), 24)
             reviews.append({"site": site, "url": link, "score": score, "says": says})
+    origin, places = _origin(data)
+    roast = data.get("roast")
     return {
-        "from": _str(data.get("origin")),
-        "places": _places(data.get("places")),
+        "from": origin,
+        "places": places,
+        "roast": ROASTS.index(roast) if roast in ROASTS else None,
+        "flavored": data.get("flavored") is True,
+        "decaf": data.get("decaf") is True,
+        "about": _prose(data.get("about")),
         "notes": _str(data.get("notes")),
         "process": _str(data.get("process"), 40),
         "variety": _str(data.get("variety"), 40),
         "maker": {
+            "city": _str(data.get("roaster_city"), 60),
             "since": _str(data.get("roaster_since"), 20),
-            "text": _str(data.get("roaster_text"), 600),
+            "text": _prose(data.get("roaster_text")),
+            "at": _coordinates(data.get("roaster_lat"), data.get("roaster_lon")),
         },
         "url": _url(data.get("page_url")),
         "reviews": {
@@ -343,38 +438,53 @@ def clean(data: dict) -> dict:
     url = _url(data.get("source_url"))
     found = bool(data.get("found_online")) and bool(url)
 
+    guessed = [_str(g, 20) for g in _str(data.get("guessed"), 300).split(",") if g.strip()]
+    name = _str(data.get("name"), 40) or "Coffee beans"
     roast = data.get("roast")
-    roasted = _str(data.get("roasted_on"), 10)
-    if len(roasted) != 10 or roasted[4] != "-":
-        roasted = ""
+    roast = ROASTS.index(roast) if roast in ROASTS else 2
+    if (named := _named_roast(_str(data.get("name")))) is not None:
+        roast = named
+        guessed = [g for g in guessed if g != "roast"]
+    origin, places = _origin(data)
     return {
-        "n": _str(data.get("name"), 40) or "Coffee beans",
+        "n": name,
         "by": _str(data.get("roaster"), 40),
-        "roast": ROASTS.index(roast) if roast in ROASTS else 2,
+        "roast": roast,
         "form": data.get("form") if data.get("form") in FORMS[:2] else "",
         "flavored": data.get("flavored") is True,
         "decaf": data.get("decaf") is True,
         "oily": data.get("oily") is True,
-        "from": _str(data.get("origin")),
+        "from": origin,
         "notes": _str(data.get("notes")),
         "process": _str(data.get("process"), 40),
         "variety": _str(data.get("variety"), 40),
-        "roasted": roasted,
-        "places": _places(data.get("places")),
+        "roasted": _date(data.get("roasted_on")),
+        "best": _date(data.get("best_by")),
+        "about": _prose(data.get("about")),
+        "places": places,
         "maker": {
             "city": _str(data.get("roaster_city"), 60),
             "since": _str(data.get("roaster_since"), 20),
-            "text": _str(data.get("roaster_text"), 600),
+            "text": _prose(data.get("roaster_text")),
             "at": _coordinates(data.get("roaster_lat"), data.get("roaster_lon")),
         },
         "found": found,
         "url": url if found else "",
-        "guessed": [_str(g, 20) for g in _str(data.get("guessed"), 300).split(",") if g.strip()],
+        "guessed": guessed,
         "bag": _color(data.get("bag_color")) or "#2f4a47",
         "lab": _color(data.get("label_color")) or "#efe2c4",
         "ink": _color(data.get("ink_color")) or "#22302e",
         "box": _corners(data.get("corners")),
     }
+
+
+def typed(name: str, by: str) -> dict:
+    """A bag somebody typed in. The rest is looked up, until then it is a guess."""
+    bag = clean({"is_coffee": True, "name": name, "roaster": by})
+    if _named_roast(name) is None:
+        bag["guessed"] = ["roast"]
+    bag["guessed"] += ["flavored", "decaf"]
+    return bag
 
 
 def find_json(text) -> dict:
@@ -460,8 +570,11 @@ async def check_bag(hass: HomeAssistant, bag: dict, entity_id: str | None) -> di
     if not searches(hass, entity_id):
         raise ScanError("Reviews need an AI in Home Assistant that can search the web.")
     coffee = " ".join(f"{bag['by']}, {bag['n']}".replace('"', "'").split()).strip(", ")
-    form = {"ground": ", ground", "beans": ", whole beans"}.get(bag.get("form"), "")
-    task = CHECK.format(coffee=f'"{coffee}"', roast=ROASTS[bag["roast"]], form=form)
+    known = [f"{ROASTS[bag['roast']]} roast"] if "roast" not in bag["guessed"] else []
+    if form := {"ground": "ground", "beans": "whole beans"}.get(bag.get("form")):
+        known.append(form)
+    known = f"It is {', '.join(known)}." if known else "How it is roasted is not known."
+    task = CHECK.format(coffee=f'"{coffee}"', known=known)
     data = {"task_name": "Coffee reviews", "entity_id": entity_id}
     if found := await _ask(hass, data, task, CHECKED, clean_check):
         return found

@@ -8,7 +8,7 @@ from bleak import BLEDevice
 
 from custom_components.jura.core import brew as brew_module
 from custom_components.jura.core import client as client_module
-from custom_components.jura.core.bar import Bar
+from custom_components.jura.core.bar import DAY, Bar
 from custom_components.jura.core.brew import Brewer, RecipeError, check_steps, limits, plan
 from custom_components.jura.core.device import Device, get_machine
 from custom_components.jura.core.practice import ADVERTISEMENT, PracticeMachine
@@ -356,9 +356,9 @@ def test_bags_wait_for_a_yes():
     with pytest.raises(ValueError):
         bar.shelve(first["id"])
     second = bar.add_bag({"n": "B"})
-    assert first["ended"] and "ended" not in second
+    assert bar.bag is second and "ended" not in first  # it went to the pantry
     bar.use_bag(first["id"])
-    assert "ended" not in first and second["ended"]
+    assert bar.bag is first and "ended" not in second
     bar.remove_bag(first["id"])
     assert bar.bag is None  # an older bag is not put back by itself
     for n in range(9):
@@ -388,3 +388,52 @@ def test_history_of_bags():
     for call in (bar.finish, bar.again):
         with pytest.raises(ValueError):
             call("x")
+
+
+def test_pantry():
+    bar = Bar()
+    joe = bar.add_bag({"n": "Joe"})
+    kona = bar.add_bag({"n": "Kona"}, pantry=True)
+    assert bar.bag is joe and "opened" not in kona and kona["bought"]
+    bar.use_bag(kona["id"])
+    assert bar.bag is kona and kona["opened"] and "ended" not in joe
+    bar.to_pantry(kona["id"])
+    assert bar.bag is None and kona["opened"]
+    bar.finish(joe["id"])
+    bar.to_pantry(joe["id"])  # it was not empty after all
+    assert "ended" not in joe
+    past = bar.again(joe["id"], bought=1_700_000_000)
+    assert bar.data["bags"][0] is past and past["ended"] and bar.bag is None
+
+
+def test_dates_of_a_bag():
+    bar = Bar()
+    bag = bar.add_bag({"n": "Joe"})
+    now = bag["opened"]
+    bar.change_bag(bag["id"], {"opened": now - 9 * DAY})
+    assert bag["bought"] == bag["opened"]
+    with pytest.raises(ValueError):
+        bar.change_bag(bag["id"], {"bought": now})
+    with pytest.raises(ValueError):
+        bar.change_bag(bag["id"], {"ended": now - 20 * DAY})
+    assert "ended" not in bag and bag["bought"] == now - 9 * DAY
+    bar.change_bag(bag["id"], {"roasted": "2026-12-01", "best": "2027-06-01"})
+    bar.change_bag(bag["id"], {"roasted": "", "opened": 0})
+    assert "roasted" not in bag and "opened" not in bag and bag["best"] == "2027-06-01"
+
+
+def test_recipes_come_back_with_the_next_bag():
+    bar = Bar()
+    first = bar.add_bag({"n": "Joe Whole Bean", "by": "Trader Joe's"})
+    bar.save_recipe(first["id"], {"id": "latte", "n": "Latte", "s": [1]})
+    bar.save_recipe(first["id"], {"id": "latte", "n": "Latte", "s": [2]})
+    bar.taste(first["id"], "latte", 5)
+    bar.finish(first["id"])
+    second = bar.add_bag({"n": "Joe", "by": "Trader Joes"})
+    assert second["tastes"] == {"latte": 5}
+    bar.taste(second["id"], "latte", 0)
+    assert first["tastes"] == {}
+    assert [r["s"] for r in second["recipes"]] == [[2]]
+    bar.drop_recipe(second["id"], "latte")
+    assert first["recipes"] == second["recipes"] == []
+    assert "recipes" not in bar.add_bag({"n": "Kona", "by": "Trader Joes"})
