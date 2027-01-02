@@ -45,12 +45,22 @@ async def async_setup_entry(
 
     async def refresh_statistics(*_):
         """Refresh statistics regularly."""
+        if device.hold() or not device.in_range():
+            return
+        # read alerts even when reading statistics fails
         try:
+            # somebody makes a drink at the machine: don't get in its way
+            status = await device.read_status()
+            if not status or (device.seen_ready and not status["ready"]):
+                return
             await device.read_statistics()
-            await device.read_alerts()
         except Exception as ex:
             # we log as info as this is expected if the device is off
             _LOGGER.info(f"Error refreshing statistics: {ex}")
+        try:
+            await device.read_alerts()
+        except Exception as ex:
+            _LOGGER.info(f"Error refreshing alerts: {ex}")
 
     # Schedule regular updates
     entry.async_on_unload(
@@ -85,7 +95,7 @@ class JuraStatisticsSensor(JuraEntity, SensorEntity):
     def internal_update(self):
         """Override parent method to ensure statistics are refreshed."""
         _LOGGER.debug(f"Updating sensor {self._attr_name}")
-        if self.hass is not None:
+        if self.hass is not None and self.enabled:
             self.async_write_ha_state()
 
 
@@ -166,5 +176,5 @@ class JuraAlertSensor(JuraEntity, SensorEntity):
     def internal_update(self):
         """Override parent method to ensure alerts are refreshed."""
         _LOGGER.debug(f"Updating alert sensor {self._attr_name}")
-        if self.hass is not None:
+        if self.hass is not None and self.enabled:
             self.async_write_ha_state()

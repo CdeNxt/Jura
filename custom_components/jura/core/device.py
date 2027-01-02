@@ -1,17 +1,41 @@
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, TypedDict
+from typing import TYPE_CHECKING, Callable, TypedDict
 from zipfile import ZipFile
 
 import xmltodict
-from bleak import AdvertisementData, BLEDevice
+from bleak import BLEDevice
 
-from .client import Client
+from .client import Client, UUIDs
+
+if TYPE_CHECKING:
+    from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 
 _LOGGER = logging.getLogger(__name__)
 
 COMMAND_TIME = 15
+
+# What people have to do before the machine goes on, by alert name
+BLOCKS = {
+    "insert tray": "Put the drip tray back",
+    "fill water": "Fill the water tank",
+    "empty grounds": "Empty the coffee grounds",
+    "empty tray": "Empty the drip tray",
+    "insert coffee bin": "Put the grounds container back",
+    "fill system": "Press the button on the coffee machine to fill the system",
+    "close powder cover": "Close the lid for ground coffee",
+    "fill powder": "Add ground coffee",
+    "program-mode status": "Leave the menu on the coffee machine",
+    "error status": "The coffee machine reports an error",
+}
+WAITS = {
+    "please wait": "One moment",
+    "system filling": "Filling with water",
+    "heating up": "Heating up",
+    "coffee rinsing": "Rinsing",
+    "SwitchOff Delay active": "The coffee machine is switching off",
+}
 SELECTS = [
     "product",  # 1
     "grinder_ratio",  # 2
@@ -50,6 +74,7 @@ class Device:
         alerts: dict[int, str],
         key: int,
         device: BLEDevice,
+        blocks: set[int] | None = None,
     ):
         self.name = name
         self.model = model
@@ -71,6 +96,21 @@ class Device:
         self.updates_alerts = []
         self.statistics = {"total_products": None, "product_counts": {}}
         self.active_alerts = {}
+        self.blocks = blocks or set()  # alert bits that keep it from pouring
+        self.seen_ready = False  # this machine reports "coffee ready"
+        self.progress_errors = 0
+        self.status: dict | None = None  # the last answer of read_status
+        self.hold: Callable = lambda: False  # True: leave the machine alone
+
+    def in_range(self) -> bool:
+        """Whether it makes sense to talk to the machine."""
+        client = self.client
+        return bool(
+            client.client
+            or client.connector
+            or not client.ble_device_callback
+            or client.ble_device_callback()
+        )
 
     @property
     def mac(self) -> str:
@@ -84,15 +124,22 @@ class Device:
         else:
             self.updates_product.append(handler)
 
-    def update_ble(self, advertisment: AdvertisementData):
+    def update_ble(self, service_info: "BluetoothServiceInfoBleak"):
+        # best connectable path (proxy or adapter) may change over time
+        self.client.device = service_info.device
+
         self.conn_info["last_seen"] = datetime.now(timezone.utc)
-        self.conn_info["rssi"] = advertisment.rssi
+        self.conn_info["rssi"] = service_info.rssi
 
         for handler in self.updates_connect:
             handler()
 
     def set_connected(self, connected: bool):
+        if connected == self.connected:
+            return
         self.connected = connected
+        if not connected:
+            self.status = None
 
         for handler in self.updates_connect:
             handler()
@@ -168,20 +215,30 @@ class Device:
         if self.product:
             self.client.send(self.command())
 
-    def command(self) -> bytes:
+    async def start(self, product: dict, values: dict[str, int]):
+        """Start a product and wait until the machine has the command.
+
+        Does not touch the product and values selected in Home Assistant.
+        """
+        await self.client.write(self.command(product, values), UUIDs.START_PRODUCT)
+
+    def command(self, product: dict = None, values: dict = None) -> bytes:
+        if product is None:
+            product, values = self.product, self.values
+
         data = bytearray(18)
 
         # set product
-        data[1] = int(self.product["@Code"], 16)
+        data[1] = int(product["@Code"], 16)
 
         for attr in SELECTS + NUMBERS:
-            attribute = self.product and self.product.get(attr.upper())
+            attribute = product.get(attr.upper())
             if not attribute:
                 continue
 
-            if attr in self.values:
+            if attr in values:
                 # set user's value
-                value = self.values[attr]
+                value = values[attr]
             elif "@Value" in attribute:
                 # set default int value
                 value = int(attribute["@Value"])
@@ -297,6 +354,51 @@ class Device:
             _LOGGER.debug("Failed to read machine status data")
             return self.active_alerts
 
+        self.set_alerts(data)
+        return self.active_alerts
+
+    async def read_status(self) -> dict | None:
+        """Read what the machine is doing now. None: no connection or answer."""
+        data = await self.client.read_machine_status()
+        if not data or data[0] != self.client.key:
+            return None  # the first byte is the key when it was decoded right
+
+        self.set_alerts(data)
+        names = set(self.active_alerts.values())
+
+        progress = None
+        if self.progress_errors < 3:  # not every machine has it
+            try:
+                progress = await self.client.read(UUIDs.PRODUCT_PROGRESS, decrypt=True)
+                self.progress_errors = 0
+                # byte 0 is the key, the state follows
+                progress = bytes(progress[1:]) if progress else None
+            except Exception as e:
+                self.progress_errors += 1
+                _LOGGER.debug("no product progress", exc_info=e)
+
+        wait = next((v for k, v in WAITS.items() if k in names), None)
+        block = next(
+            (
+                BLOCKS.get(self.active_alerts[bit], self.active_alerts[bit])
+                for bit in self.active_alerts
+                if bit in self.blocks and self.active_alerts[bit] not in WAITS
+            ),
+            None,
+        )
+        ready = "coffee ready" in names
+        self.seen_ready |= ready
+        self.status = {
+            "raw": bytes(data[1:]),
+            "progress": progress,
+            "ready": ready,
+            "enjoy": "enjoy product" in names,
+            "wait": wait,
+            "block": block,
+        }
+        return self.status
+
+    def set_alerts(self, data: bytes):
         # Process alert bits
         alerts = {}
         for i in range((len(data) - 1) * 8):
@@ -313,8 +415,6 @@ class Device:
         _LOGGER.debug(f"Notifying {len(self.updates_alerts)} alert listeners")
         for handler in self.updates_alerts:
             handler()
-
-        return self.active_alerts
 
 
 class EmptyModel(Exception):
@@ -355,11 +455,22 @@ def get_machine(adv: bytes) -> dict | None:
                 alerts = {
                     int(i["@Bit"]): i["@Name"] for i in raw["JOE"]["ALERTS"]["ALERT"]
                 }
-            except:
-                alerts = {}
+                blocks = {
+                    int(i["@Bit"])
+                    for i in raw["JOE"]["ALERTS"]["ALERT"]
+                    if i.get("@Type") == "block"
+                }
+            except (KeyError, TypeError):
+                alerts, blocks = {}, set()
 
     # First byte is the encryption key
-    return {"model": items[1], "products": products, "alerts": alerts, "key": adv[0]}
+    return {
+        "model": items[1],
+        "products": products,
+        "alerts": alerts,
+        "blocks": blocks,
+        "key": adv[0],
+    }
 
 
 def get_options(products: list[dict]) -> dict[str, list]:
