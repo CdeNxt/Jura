@@ -57,7 +57,8 @@ def test_demo(monkeypatch):
         return fake_device("demo"), object()
 
     async def run():
-        hub = Hub(SimpleNamespace())
+        entries = SimpleNamespace(async_entries=lambda domain: [])
+        hub = Hub(SimpleNamespace(config_entries=entries))
         hub.store = SimpleNamespace(async_delay_save=lambda *args: None)
         hub.make_demo = make_demo
         assert hub.demo() == {"on": False, "can": True}
@@ -72,12 +73,36 @@ def test_demo(monkeypatch):
         assert not hub.bar.data["demo"] and not hub.bar.data["cups"]
         assert stopped == ["demo"]
 
-        # never instead of a machine that was added
-        hub.attach("entry", fake_device("real"))
+        # a real machine steps back for the demo, its log comes back with it
+        hub.attach("entry", real := fake_device("real"))
+        hub.bar.data.update(cups=[{"t": 2}], counts={"Espresso": 5})
+        hub.attach("practice", fake_device("added"), object())
+        assert hub.device is real and hub.demo() == {"on": False, "can": True}
+        await hub.switch_demo(True)
+        assert hub.machine()["practice"] and hub.entry_id == "demo"
+        assert not hub.bar.data["cups"] and not hub.bar.data["counts"]
+        hub.bar.data["cups"].append({"t": 3})
+        real.statistics["product_counts"] = {"Espresso": 6}  # made at the machine
+        hub._counted(real)
+        assert hub.bar.data["cups"] == [{"t": 3}]
+        await hub.switch_demo(False)
+        assert hub.device is real and hub.demo() == {"on": False, "can": True}
+        assert [c.get("w") for c in hub.bar.data["cups"]] == [None, "machine"]
+        assert hub.bar.data["real"] is None and stopped == ["demo", "demo"]
+
+        # not while a real drink is being made
+        hub.brewer.brew = SimpleNamespace(active=True, as_dict=dict)
         assert hub.demo() == {"on": False, "can": False}
         await hub.set_demo(True)
+        assert hub.device is real
+        hub.brewer.brew = None
+
+        # the machine is taken out during the demo
+        await hub.set_demo(True)
+        await hub.detach("entry")
+        assert hub.machine()["practice"]
         await hub.set_demo(False)
-        assert hub.device.model == "real" and stopped == ["demo"]
+        assert hub.machine() == {"state": "none"}
 
     asyncio.run(run())
 

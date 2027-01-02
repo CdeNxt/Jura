@@ -42,6 +42,8 @@ def coffee_key(bag: dict) -> str:
     words = re.sub(r"[^a-z0-9 ]", "", text).split()
     return " ".join(sorted(w for w in words if w not in PLAIN))
 
+LOG = ("since", "cups", "counts", "owed", "pace")  # what belongs to one machine
+
 
 def empty() -> dict:
     return {
@@ -55,6 +57,7 @@ def empty() -> dict:
         "counts": {},
         "owed": {},
         "pace": {},
+        "real": None,  # the log of the real machine while the demo runs
     }
 
 
@@ -308,14 +311,19 @@ class Bar:
             self.on_change()
 
     def begin(self, practice: bool) -> None:
-        """Cups that were never poured are dropped when the pretending ends."""
-        if self.data["practice"] and not practice:
-            fresh = empty()
-            for key in ("since", "cups", "counts", "owed", "pace"):
-                self.data[key] = fresh[key]
-        if self.data["practice"] != practice:
-            self.data["practice"] = practice
-            self.on_change()
+        """Cups that were never poured are dropped when the pretending ends.
+
+        What was logged before it waits, and comes back then.
+        """
+        if self.data["practice"] == practice:
+            return
+        fresh = empty()
+        log = None if practice else self.data["real"]
+        self.data["real"] = {k: self.data[k] for k in LOG} if practice else None
+        for key in LOG:
+            self.data[key] = (log or fresh)[key]
+        self.data["practice"] = practice
+        self.on_change()
 
     def _cup(self, name: str, **more) -> dict:
         cup = {"t": int(time.time()), "n": name, "bag": self.data["bag"], **more}

@@ -40,6 +40,7 @@ class Hub:
         self.device: Device | None = None
         self.brewer: Brewer | None = None
         self.practice = None
+        self.real: tuple | None = None  # the machine that was added: id, device, brewer
         self.make_demo: Callable | None = None
         self._demo_lock = asyncio.Lock()
         self._switch_lock = asyncio.Lock()
@@ -71,30 +72,42 @@ class Hub:
     # ---- machine ----
 
     def attach(self, entry_id: str, device: Device, practice=None) -> None:
-        """A real machine takes over from the pretend one."""
-        if self.device and practice and not self.practice:
+        """A real machine takes over from the pretend one, the demo from any."""
+        if self.real and practice and entry_id != DEMO:
             return
         if self.brewer and self.brewer.task:
             self.brewer.task.cancel()
-        self.entry_id, self.device, self.practice = entry_id, device, practice
-        self.brewer = Brewer(device, self.changed, self._brew_ended)
-        device.hold = lambda: self.brewer.busy
+        brewer = Brewer(device, self.changed, self._brew_ended)
+        if not practice:
+            self.real = entry_id, device, brewer
+        device.hold = lambda: brewer.busy
         device.register_update("connection", self.changed)
         device.register_alert_update(self.changed)
         device.register_statistics_update(lambda: self._counted(device))
+        self._use(entry_id, device, brewer, practice)
+
+    def _use(self, entry_id: str, device: Device, brewer: Brewer, practice) -> None:
+        self.entry_id, self.device, self.practice = entry_id, device, practice
+        self.brewer = brewer
         self.bar.begin(practice is not None)
         self.changed()
 
     async def detach(self, entry_id: str) -> None:
+        if self.real and entry_id == self.real[0]:
+            self.real = None
         if entry_id != self.entry_id:
             return
         await self.brewer.async_shutdown()
         self.entry_id = self.device = self.brewer = self.practice = None
+        if self.real:  # it was there all along, behind the demo
+            self._use(*self.real, None)
+            self._counted(self.device)
         self.changed()
 
     async def switch_demo(self, on: bool) -> None:
-        """The switch on the screens. A practice machine that was added in Home
-        Assistant is the demo then, so the switch enables or disables that."""
+        """The switch on the screens. Without a real machine, a practice machine
+        that was added in Home Assistant is the demo, so the switch enables or
+        disables that."""
         entry = next(
             (
                 e
@@ -103,7 +116,7 @@ class Hub:
             ),
             None,
         )
-        if not entry:
+        if not entry or self.real or self.entry_id == DEMO:
             await self.set_demo(on)
             return
         async with self._switch_lock:
@@ -114,11 +127,15 @@ class Hub:
             self.bar.begin(False)
 
     async def set_demo(self, on: bool) -> None:
-        """A pretend machine without adding one in Home Assistant."""
+        """A pretend machine without adding one in Home Assistant.
+
+        A real machine stays connected meanwhile, but no drink reaches it.
+        """
         async with self._demo_lock:
-            if on and not self.device:
+            if on and self.demo()["can"] and not self.practice:
+                before = self.device
                 device, practice = await self.make_demo()
-                if self.device:  # a machine was added meanwhile
+                if self.device is not before or not self.demo()["can"]:
                     await device.client.async_stop()
                     return
                 self.bar.set_demo(True)
@@ -128,13 +145,15 @@ class Hub:
                     device = self.device
                     await self.detach(DEMO)
                     await device.client.async_stop()
-                    self.bar.begin(False)
+                    if not self.device:
+                        self.bar.begin(False)
                 self.bar.set_demo(False)
 
     def demo(self) -> dict:
-        """on: the demo runs. can: it may be switched."""
+        """on: the demo runs. can: it may be switched, so not while a real drink
+        is being made."""
         on = self.practice is not None
-        return {"on": on, "can": on or not self.device}
+        return {"on": on, "can": on or not (self.brewer and self.brewer.busy)}
 
     def _counted(self, device: Device) -> None:
         if device is self.device:

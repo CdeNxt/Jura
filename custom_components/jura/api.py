@@ -372,7 +372,7 @@ def ws_bag(hass, connection, msg):
 async def ws_demo(hass, connection, msg):
     hub = hass.data[DATA_HUB]
     if msg["on"] and not hub.demo()["can"]:
-        return _fail(connection, msg, ValueError("A coffee machine is connected."))
+        return _fail(connection, msg, ValueError("A drink is being made."))
     await hub.switch_demo(msg["on"])
     connection.send_result(msg["id"])
 
